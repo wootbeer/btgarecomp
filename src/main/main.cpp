@@ -541,8 +541,32 @@ namespace {
     }
 }
 
+// About (the launcher's menu): who made it, what it's built with, and a
+// button to the author's GitHub. The full license notices ship in the
+// release's licenses folder (tools/package-windows.ps1, package-linux.sh).
+static void show_about() {
+    recompui::open_choice_prompt(
+        "About",
+        program_name + " " + version_string + "\n"
+        "by wootbeer\n"
+        "\n"
+        "An unofficial PC port, made by statically recompiling the N64 game. "
+        "Not affiliated with the game's rights holders.\n"
+        "\n"
+        "Built with N64Recomp and N64ModernRuntime (Mr-Wiseguy and contributors), "
+        "RT64 (Dario and contributors) and RecompFrontend (the N64Recomp contributors). "
+        "Lossless Scaling frame generation uses lsfg-vk (PancakeTAS) and DXVK's shader compiler. "
+        "Also SDL2, RmlUi, FreeType, lunasvg, nativefiledialog-extended, zstd, miniz, stb, xxHash "
+        "and SDL_GameControllerDB; fonts Exo 2, Noto Emoji and PromptFont.\n"
+        "\n"
+        "Their licenses are in the game's licenses folder.",
+        "wootbeer on GitHub", "Close",
+        [] { SDL_OpenURL("https://github.com/wootbeer"); }, nullptr,
+        recompui::ButtonStyle::Primary, recompui::ButtonStyle::Tertiary, true);
+}
+
 // The launcher's menu: Start Game, Netplay (when it's built in), Settings,
-// Add to Steam and Exit. Controls and Mods only opened Settings at their tabs,
+// Add to Steam, About and Exit. Controls and Mods only opened Settings at their tabs,
 // which are still there; without them the menu stays clear of the title (the
 // Rage Wars port's rounds 142 and 143). The title is 25% from the top and the
 // menu 25% from the bottom (the frontend's), well inside the edges a TV may
@@ -563,6 +587,7 @@ static void launcher_init(recompui::LauncherMenu* menu) {
     }
     slim(options->add_settings_option());
     slim(options->add_option("Add to Steam", on_add_to_steam));
+    slim(options->add_option("About", show_about));
     slim(options->add_exit_option());
 }
 

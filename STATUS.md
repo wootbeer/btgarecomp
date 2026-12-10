@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 229)
+## Overview (as of round 231)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,26 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-10, round 231: About
+
+Owner: a simple About page with the credits, and "by wootbeer" with a link
+to their GitHub.
+
+The launcher's menu has About above Exit (`show_about` in
+`src/main/main.cpp`): a prompt with the name and version, "by wootbeer", a
+line that it's an unofficial port, the main projects it's built with
+(N64Recomp and N64ModernRuntime, RT64, RecompFrontend, lsfg-vk and DXVK's
+shader compiler for Lossless Scaling frame generation, and the libraries
+and fonts whose notices ship) and a pointer to the release's `licenses`
+folder, which has every notice (`tools/package-windows.ps1`,
+`package-linux.sh`). Its "wootbeer on GitHub" button opens
+github.com/wootbeer (SDL_OpenURL, as Add to Steam opens Steam); Close
+closes it. Six entries still leave the menu clear of the title (round 143's
+concern): it grows upward by one entry's height.
+
+Compile-checked only: this cloud container has no ROM, so no game build to
+run it in.
 
 ## 2026-11-22, round 229: 0.1.13
 
