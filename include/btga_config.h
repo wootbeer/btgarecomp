@@ -44,6 +44,9 @@ namespace btga::config {
     // Frame Generation, its Lossless Scaling options and Load Lossless.dll
     // (src/main/frame_generation_config.cpp); from add_graphics_options().
     void add_frame_generation_options(recomp::config::Config& graphics);
+    // Sky: Original, Simple or Custom Image, and Choose Sky Image
+    // (src/main/sky_config.cpp; PC only); from add_graphics_options().
+    void add_sky_options(recomp::config::Config& graphics);
     // Sound Effects Reverb and its amount (src/main/game_config.cpp).
     void add_sfx_reverb_options(recomp::config::Config& sound);
     // Sound Channels (src/main/game_config.cpp).
@@ -85,8 +88,13 @@ namespace btga {
     void set_steady_scenery(bool on);
     bool steady_scenery_setting();
     bool steady_scenery();
-    // Sky (src/game/sky.cpp): 0 Original, 1 Simple. Off in netplay whatever it's set to.
+    // Sky (src/game/sky.cpp): 0 Original, 1 Simple, 2 Custom Image (the
+    // player's picture ready in the sky folder). Off in netplay whatever it's set to.
     void set_sky_mode(int mode);
+    // The custom image's stand-in texture: RT64's hash of it, and that hash's
+    // version (for the sky folder's rt64.json).
+    uint64_t sky_texture_hash();
+    uint32_t sky_texture_hash_version();
     // Puts the sky in the frames on their way to the renderer.
     std::unique_ptr<ultramodern::renderer::RendererContext> wrap_sky_renderer(
         uint8_t* rdram, std::unique_ptr<ultramodern::renderer::RendererContext> inner);

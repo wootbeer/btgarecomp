@@ -1,0 +1,61 @@
+diff --git a/recompui/include/recompui/renderer.h b/recompui/include/recompui/renderer.h
+--- a/recompui/include/recompui/renderer.h
++++ b/recompui/include/recompui/renderer.h
+@@ -57,6 +57,9 @@
+         void disable_texture_pack(const recomp::mods::ModHandle& mod);
+         void secondary_enable_texture_pack(const std::string& mod_id);
+         void secondary_disable_texture_pack(const std::string& mod_id);
++        // A folder of the game's own replacements (an rt64.json and its
++        // images), loaded after the mods' texture packs; empty for none.
++        void set_game_texture_directory(const std::filesystem::path& path);
+ 
+         // Texture pack enable option. Must be an enum with two options.
+         // The first option is treated as disabled and the second option is treated as enabled.
+diff --git a/recompui/src/renderer/rt64_render_context.cpp b/recompui/src/renderer/rt64_render_context.cpp
+--- a/recompui/src/renderer/rt64_render_context.cpp
++++ b/recompui/src/renderer/rt64_render_context.cpp
+@@ -1,4 +1,5 @@
+ #include <memory>
++#include <mutex>
+ #include <cstring>
+ #include <variant>
+ #include <algorithm>
+@@ -46,6 +47,8 @@
+ using TexturePackAction = std::variant<TexturePackEnableAction, TexturePackDisableAction, TexturePackSecondaryEnableAction, TexturePackSecondaryDisableAction, TexturePackUpdateAction>;
+ 
+ static moodycamel::ConcurrentQueue<TexturePackAction> texture_pack_action_queue;
++static std::mutex game_texture_directory_mutex;
++static std::filesystem::path game_texture_directory;
+ 
+ unsigned int MI_INTR_REG = 0;
+ 
+@@ -478,6 +481,14 @@
+             replacement_directories.emplace_back(RT64::ReplacementDirectory(recomp::mods::get_mod_filename(mod_id)));
+         }
+ 
++        {
++            std::lock_guard lock(game_texture_directory_mutex);
++            std::error_code ec;
++            if (!game_texture_directory.empty() && std::filesystem::is_directory(game_texture_directory, ec)) {
++                replacement_directories.emplace_back(RT64::ReplacementDirectory(game_texture_directory));
++            }
++        }
++
+         if (!replacement_directories.empty()) {
+             app->textureCache->loadReplacementDirectories(replacement_directories);
+         }
+@@ -518,6 +529,14 @@
+     texture_pack_action_queue.enqueue(TexturePackUpdateAction{});
+ }
+ 
++void renderer::set_game_texture_directory(const std::filesystem::path& path) {
++    {
++        std::lock_guard lock(game_texture_directory_mutex);
++        game_texture_directory = path;
++    }
++    texture_pack_action_queue.enqueue(TexturePackUpdateAction{});
++}
++
+ void renderer::enable_texture_pack(const recomp::mods::ModContext& context, const recomp::mods::ModHandle& mod) {
+     texture_pack_action_queue.enqueue(TexturePackEnableAction{mod.manifest.mod_id});
+ 
