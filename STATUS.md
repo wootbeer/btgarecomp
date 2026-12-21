@@ -72,6 +72,8 @@ original 2026-09-18 plan and are long out of date.
 
 ## 2026-12-21, round 235: Sky: Custom Image (the player's own picture)
 
+**Owner, the next day: the sky works** (tested on Windows).
+
 The third Sky choice, after round 234's Simple. **Choose Sky Image** (a
 button under the Sky option) takes a picture; **Custom Image** puts it on
 the dome. PC only, off in netplay like the rest of Sky.
