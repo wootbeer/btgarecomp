@@ -247,7 +247,12 @@ namespace {
     template <typename... Args>
     void net_log(const char* fmt, Args... args) {
         std::fprintf(stderr, "[NET] ");
-        std::fprintf(stderr, fmt, args...);
+        if constexpr (sizeof...(Args) == 0) {
+            std::fputs(fmt, stderr); // a format of its own is an error in the Android build (-Wformat-security)
+        }
+        else {
+            std::fprintf(stderr, fmt, args...);
+        }
         std::fprintf(stderr, "\n");
         std::fflush(stderr);
     }

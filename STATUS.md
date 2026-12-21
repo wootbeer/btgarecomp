@@ -117,6 +117,9 @@ Controls tab has Chat Button (on by default).
 The Android side (CHAT drawn by the touch controls, the keyboard, HTTPS,
 the launcher's Netplay) is on the Android branch: see its round 233.
 
+`net_log` with no arguments passed its text as the format, which the NDK
+build stops on (`-Werror=format-security`): those go out with fputs.
+
 Compile-checked on Linux; the Android build in the Android branch's entry.
 Not tried yet: a phone and a PC in one game. If they part, the netplay log
 says "the games differ at controller read sweep".
