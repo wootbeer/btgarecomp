@@ -8,7 +8,8 @@
 // own icons (tools/make_icons.py).
 //
 // The launcher menu is the library's default plus Netplay (when built in);
-// on Android src/android/android_launcher.cpp's: the default plus Change ROM.
+// on Android src/android/android_launcher.cpp's: the default plus Netplay and
+// Change ROM.
 
 #include <algorithm>
 #include <atomic>
@@ -842,7 +843,7 @@ int main(int argc, char** argv) {
     };
 
 #if defined(__ANDROID__)
-    // On Android its own launcher menu (Change ROM; no Netplay or Add to Steam).
+    // On Android its own launcher menu (Netplay and Change ROM; no Add to Steam).
     btga::android::register_launcher();
 #else
     recompui::register_launcher_init_callback(launcher_init);

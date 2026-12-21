@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 232)
+## Overview (as of round 233)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,57 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-21, round 233: netplay on Android, with PCs
+
+Owner: cross-platform netplay between Android and PC works in the Rage Wars
+port (PaxDino, trwrecomp 0fe25d2 and its follow-ups); do the same here.
+
+What a phone and a PC must agree on, checked for this port:
+- The build check. The ID was the last commit touching the game's files,
+  and the Android branch has its own commits, so a phone never matched a
+  PC. Now `cmake/NetplayBuildId.cmake`: a hash of what the committed files
+  hold (`git ls-tree`), over the TOML configs, symbols, `patches/`, `src/`
+  and `include/` (not `src/android/`), `lib/N64ModernRuntime`'s commit and
+  `lib-patches/N64ModernRuntime/`. Not the renderer, the menus' library,
+  their patches or the build files, which don't change what the game
+  computes. So the Android-only parts of `src/main/`, `src/game/` and
+  `include/` (all behind `__ANDROID__`) are now on this branch too, and the
+  two branches keep those files the same.
+- The stick. Each device converts every player's stick from the floats
+  sent (`controller_read`), and ultramodern's `convert_to_n64_range` used
+  atan2f, sinf and cosf, whose last bit differs between C libraries.
+  N64ModernRuntime 0005 (trwrecomp's): the same from x / r, y / r and the
+  folded angle's sine and cosine; identical to the old one at all 641601
+  points of an 801 x 801 grid on x86.
+- The recompiled code's float-to-int conversions (out of range, NaN) are
+  x86's on arm64 already (N64Recomp 0001, round 186), and Android builds
+  don't fuse FMAs (`-ffp-contract=off`). This port's own hooks have no
+  trig; `std::round`/`lround` are exact.
+- The intro's nuke flash fix (Android only, `btga_frame_clear`) writes two
+  commands into the game's display list, so the game's memory would differ
+  from a PC's: left out in the deterministic mode.
+
+Netplay code for Android (behind `__ANDROID__`, shared with the Android
+branch): `http_get.cpp` asks `BattleTanxActivity.httpGet` (Java's
+HttpURLConnection; http and https only, no redirects, 64 KB at most).
+The chat: Android's keyboard shows while SDL's text input is on, so it goes
+off again when the chat closes; the box moves up above the keyboard while
+typing (58% from the bottom, 6 lines); `chat_button_state` and
+`chat_open_by_button` for the CHAT button; Chat's controller default is the
+left stick click on Android (free in this port's defaults), and saved
+profiles with no Chat binding get the defaults once
+(`chat_defaults_android_v1` beside the config). Leave Game closes the app
+on Android (it can't start itself again); the Netplay screen's chat line
+and the "far out of step" message name CHAT and MENU there. The Touch
+Controls tab has Chat Button (on by default).
+
+The Android side (CHAT drawn by the touch controls, the keyboard, HTTPS,
+the launcher's Netplay) is on the Android branch: see its round 233.
+
+Compile-checked on Linux; the Android build in the Android branch's entry.
+Not tried yet: a phone and a PC in one game. If they part, the netplay log
+says "the games differ at controller read sweep".
 
 ## 2026-12-11, round 232: DS4Windows no longer closes the game on launch
 
