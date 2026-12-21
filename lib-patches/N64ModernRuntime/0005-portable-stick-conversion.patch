@@ -1,0 +1,61 @@
+BattleTanx recomp: the stick converted without sin, cos or atan2 (from the Rage Wars port's).
+
+Netplay between a PC and an Android phone needs both to give the game the same stick: each
+device converts every player's stick from the floats sent. The C libraries' sin, cos and atan2
+can differ in the last bit, and a value landing on the other side of a whole number gives the
+game a different stick. The same result from the stick's own x / r and y / r and the folded
+angle's sine and cosine (min and max of |x|, |y| over r): identical to the old conversion at
+all 641601 points of a 801 x 801 grid on x86.
+
+diff --git a/ultramodern/src/input.cpp b/ultramodern/src/input.cpp
+index 23228c7..c18a137 100644
+--- a/ultramodern/src/input.cpp
++++ b/ultramodern/src/input.cpp
+@@ -139,26 +139,31 @@ extern "C" void osContGetQuery(RDRAM_ARG PTR(OSContStatus) data_) {
+     __osContGetInitData(&pattern, data);
+ }
+ 
++// The same on every device (netplay: a PC and a phone must give the game the same
++// stick): no sin, cos or atan2, whose last bit differs between C libraries. The stick's angle
++// folded into 0-45 degrees from the nearest axis has sine min(|x|, |y|) / r and cosine
++// max(|x|, |y|) / r, so sin(pi - a - alpha) = sin(a + alpha) comes from those; the rest is the
++// stick's own x / r and y / r. Only +, -, *, / and sqrt, exact by IEEE 754 everywhere.
+ void convert_to_n64_range(float x, float y, int8_t& stick_x, int8_t& stick_y) {
+-    constexpr float PI = 3.14159265358979323846f;
+-    float magnitude = sqrtf(x * x + y * y);
+-    if (magnitude > 1.0f) {
+-        magnitude = 1.0f;
+-    }
+-
+-    float angle = atan2f(y, x);
+-    float angle_modulo = fmodf(angle + 2.0f * PI, PI / 2.0f);
+-    if (angle_modulo > PI / 4.0f) {
+-        angle_modulo = PI / 2.0f - angle_modulo;
++    float r = sqrtf(x * x + y * y);
++    if (!(r > 0.0f)) {
++        stick_x = 0;
++        stick_y = 0;
++        return;
+     }
++    float magnitude = r > 1.0f ? 1.0f : r;
+ 
++    // sin and cos of alpha, 1.39414574 rad (the N64 stick's gate shape).
++    constexpr double sin_alpha = 0.984437814773501;
++    constexpr double cos_alpha = 0.17573328894655685;
+     constexpr float r0 = 82.0f;
+-    constexpr float alpha = 1.39414574f;
+-    float square_radius = 1.0f;
+-    float n64_radius = r0 * sin(alpha) / (sin(PI - angle_modulo - alpha));
+-    float output_magnitude = magnitude * n64_radius / square_radius;
+-    stick_x = (int8_t)(cosf(angle) * output_magnitude);
+-    stick_y = (int8_t)(sinf(angle) * output_magnitude);
++    float ax = fabsf(x), ay = fabsf(y);
++    float sin_a = (ax < ay ? ax : ay) / r;
++    float cos_a = (ax < ay ? ay : ax) / r;
++    double n64_radius = r0 * sin_alpha / (sin_a * cos_alpha + cos_a * sin_alpha);
++    float output_magnitude = (float)(magnitude * n64_radius);
++    stick_x = (int8_t)((x / r) * output_magnitude);
++    stick_y = (int8_t)((y / r) * output_magnitude);
+ }
+ 
+ extern "C" void osContGetReadData(OSContPad *data) {

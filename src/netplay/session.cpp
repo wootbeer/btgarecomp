@@ -1326,7 +1326,11 @@ namespace {
         net_log("player %d's game is somewhere else entirely (mode %u arena %u there, %u %u here)", port + 1,
             there & 0xFF, (there >> 8) & 0xFF, here & 0xFF, (here >> 8) & 0xFF);
         btga::netplay::show_message("The games are far out of step: another player's game is somewhere else\n"
+#if defined(__ANDROID__)
+            "entirely. Quit (MENU, then Quit) and start a new online session.", 30);
+#else
             "entirely. Quit (F1, then Quit) and start a new online session.", 30);
+#endif
     }
 
     // Every so often each game's hash and place, compared with the others'.

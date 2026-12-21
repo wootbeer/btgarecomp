@@ -26,7 +26,11 @@
 #elif defined(__linux__)
 #include <csignal>
 #include <dlfcn.h>
+#if defined(__ANDROID__)
+#include <unwind.h> // bionic's backtrace() needs Android 13; the unwinder works on every version
+#else
 #include <execinfo.h>
+#endif
 #include <pthread.h>
 #include <ucontext.h>
 #include <sys/uio.h>
@@ -457,6 +461,36 @@ namespace {
         return EXCEPTION_CONTINUE_SEARCH;
     }
 #elif defined(__linux__)
+#if defined(__ANDROID__)
+    struct UnwindFrames {
+        void** frames;
+        int count;
+        int max;
+    };
+
+    _Unwind_Reason_Code add_unwind_frame(struct _Unwind_Context* context, void* arg) {
+        UnwindFrames* out = static_cast<UnwindFrames*>(arg);
+        const uintptr_t ip = _Unwind_GetIP(context);
+        if (ip != 0) {
+            if (out->count >= out->max) {
+                return _URC_END_OF_STACK;
+            }
+            out->frames[out->count++] = reinterpret_cast<void*>(ip);
+        }
+        return _URC_NO_REASON;
+    }
+
+    int host_backtrace(void** frames, int max) {
+        UnwindFrames out{ frames, 0, max };
+        _Unwind_Backtrace(add_unwind_frame, &out);
+        return out.count;
+    }
+#else
+    int host_backtrace(void** frames, int max) {
+        return backtrace(frames, max);
+    }
+#endif
+
     void signal_handler(int sig, siginfo_t* info, void* uctx_void) {
         // One report: another thread faulting meanwhile waits here until the
         // first is written and the process ends.
@@ -473,6 +507,9 @@ namespace {
             for (int i = 0; i < 16; i++) host_regs[i] = (uintptr_t)uctx->uc_mcontext.gregs[regs[i]];
             host_reg_count = 16;
         }
+#elif defined(__aarch64__)
+        uintptr_t pc = (uintptr_t)uctx->uc_mcontext.pc;
+        uintptr_t sp = (uintptr_t)uctx->uc_mcontext.sp;
 #else
         uintptr_t pc = 0, sp = (uintptr_t)&uctx;
 #endif
@@ -481,7 +518,7 @@ namespace {
             // From the handler: its own frames and the signal trampoline come
             // first, then the faulting frame (the pc) and its callers.
             void* frames[max_host_frames + 8];
-            int n = backtrace(frames, max_host_frames + 8);
+            int n = host_backtrace(frames, max_host_frames + 8);
             int first = 0;
             for (int i = 0; i < n; i++) {
                 if ((uintptr_t)frames[i] == pc) { first = i; break; }

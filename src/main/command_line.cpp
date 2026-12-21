@@ -452,6 +452,11 @@ void btga::cli::parse(int argc, char** argv, const std::string& version_text) {
 }
 
 void btga::cli::default_to_portable() {
+#if defined(__ANDROID__)
+    // Android keeps everything in the app's own storage either way
+    // (lib-patches/RecompFrontend/0002).
+    return;
+#endif
     namespace fs = std::filesystem;
     std::error_code ec;
     // Places where the game's folder isn't the player's to write in, or the

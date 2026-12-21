@@ -21,6 +21,11 @@ namespace btga::config {
     // recompui::config::create_general_tab() and recompui::config::finalize().
     void add_general_options(recomp::config::Config& general);
 
+#if defined(__ANDROID__)
+    // Fills the Touch Controls tab (Android): the on-screen controls' movement style, size and
+    // opacity. Call on the tab's Config before recompui::config::finalize().
+    void add_touch_options(recomp::config::Config& touch);
+#endif
     // Screen Filter and Bloom at the end of the Graphics tab, passed straight
     // to RT64 (lib-patches/rt64/0018, 0019), then Fog and Draw Distance
     // (src/game/view_distance.cpp). Call between

@@ -29,7 +29,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#else
+#elif !defined(__ANDROID__)
 #include <filesystem>
 #include <spawn.h>
 #include <unistd.h>
@@ -45,14 +45,21 @@ namespace {
     // process instead of ending this one under it (as happened on Windows,
     // where starting a process takes a while: round 228).
     std::atomic_int relaunch_state = 0;
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__ANDROID__)
     std::string program;                // what to start: the AppImage, or this executable
     std::vector<std::string> arguments; // the command line, argv[0] first
 #endif
 }
 
 void btga::restart::install(int argc, char** argv) {
-#if !defined(_WIN32)
+#if defined(__ANDROID__)
+    // Not on Android, where the system starts the app (as snprecomp): no
+    // callback, so no Restart button or choice.
+    (void)argc;
+    (void)argv;
+    return;
+#endif
+#if !defined(_WIN32) && !defined(__ANDROID__)
     arguments.assign(argv, argv + argc);
     // An AppImage's executable lives in its mount, which goes away with
     // this process: start the AppImage itself.
@@ -122,7 +129,7 @@ namespace {
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
         }
-#else
+#elif !defined(__ANDROID__)
         std::vector<char*> argv;
         for (std::string& argument : arguments) {
             argv.push_back(argument.data());

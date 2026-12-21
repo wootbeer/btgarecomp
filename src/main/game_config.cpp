@@ -1,9 +1,10 @@
 // Game-specific options on the General tab: which pak each controller holds,
-// and local multiplayer; and the screen filter, bloom, fog and draw distance on
-// the Graphics tab.
+// and local multiplayer; the screen filter, bloom, fog and draw distance on
+// the Graphics tab; and on Android the Touch Controls tab.
 // See include/btga_config.h.
 #include "btga_netplay.h"
 #include "btga_config.h"
+#include "btga_android.h"
 
 #include "recompui/config.h"
 #include "rt64_screen_filter.h"
@@ -94,6 +95,61 @@ void btga::config::add_general_options(recomp::config::Config& general) {
             btga::set_mouse_stick(mouse_mode, mouse_sensitivity);
         });
 }
+
+#if defined(__ANDROID__)
+// The on-screen touch controls (src/android/touch_controls.cpp), which read these through the
+// change callbacks (also run when the saved settings load).
+void btga::config::add_touch_options(recomp::config::Config& touch) {
+    touch.add_enum_option(
+        "touch_movement",
+        "Movement",
+        "How the on-screen controls move your tank: an analog <b>Joystick</b>, or a <b>D-pad</b> "
+        "that steers in 8 directions."
+        "<br/><br/>"
+        "The touch controls show during a match and hide while a gamepad is in use; touch the "
+        "screen to bring them back.",
+        std::vector<recomp::config::ConfigOptionEnumOption>{
+            {0, "Joystick", "Joystick"},
+            {1, "DPad", "D-pad"},
+        },
+        0u
+    );
+    touch.add_option_change_callback("touch_movement", [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+        btga::android::set_touch_dpad(std::get<uint32_t>(value) == 1);
+    });
+
+    touch.add_number_option(
+        "touch_size",
+        "Size",
+        "The size of the on-screen controls.",
+        90, 180, 5, 0, true, 100
+    );
+    touch.add_option_change_callback("touch_size", [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+        btga::android::set_touch_size(std::get<double>(value));
+    });
+
+    touch.add_number_option(
+        "touch_opacity",
+        "Opacity",
+        "How solid the on-screen controls are drawn.",
+        30, 100, 5, 0, true, 30
+    );
+    touch.add_option_change_callback("touch_opacity", [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+        btga::android::set_touch_opacity(std::get<double>(value));
+    });
+
+    touch.add_bool_option(
+        "touch_chat_button",
+        "Chat Button",
+        "The <b>CHAT</b> button at the top of the screen in netplay, which opens the chat with the "
+        "on-screen keyboard. A controller's Chat button (Controls tab) opens the chat either way.",
+        true
+    );
+    touch.add_option_change_callback("touch_chat_button", [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+        btga::android::set_touch_chat_button(std::get<bool>(value));
+    });
+}
+#endif
 
 void btga::config::add_graphics_options(recomp::config::Config& graphics) {
     const std::vector<recomp::config::ConfigOptionEnumOption> screen_filter_options = {

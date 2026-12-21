@@ -7,7 +7,8 @@
 // RecompFrontend loads itself), each with its license in assets/, and our
 // own icons (tools/make_icons.py).
 //
-// The launcher menu is the library's default plus Netplay (when built in).
+// The launcher menu is the library's default plus Netplay (when built in);
+// on Android src/android/android_launcher.cpp's: the default plus Change ROM.
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +40,7 @@
 #include "SDL2/SDL.h"
 #endif
 
+#include "btga_android.h"
 #include "recompui/recompui.h"
 #include "base/ui_launcher.h"
 #include "recompui/program_config.h"
@@ -223,11 +225,20 @@ static ultramodern::renderer::WindowHandle create_window(ultramodern::gfx_callba
     uint32_t flags = SDL_WINDOW_RESIZABLE;
 #if defined(__APPLE__)
     flags |= SDL_WINDOW_METAL;
-#elif defined(RT64_SDL_WINDOW_VULKAN)
-    // Only defined on Linux (see CMakeLists.txt) -- Windows uses plume's
-    // D3D12 backend instead, which doesn't need an SDL window flag (it
-    // talks to the GPU through the raw HWND returned below).
+#elif defined(RT64_SDL_WINDOW_VULKAN) || defined(__ANDROID__)
+    // RT64_SDL_WINDOW_VULKAN is only defined on Linux (see CMakeLists.txt) --
+    // Windows uses plume's D3D12 backend instead, which doesn't need an SDL
+    // window flag (it talks to the GPU through the raw HWND returned below).
+    // On Android the flag matters too: without a graphics flag SDL defaults
+    // to OpenGL there and connects an EGL surface to the window, after which
+    // Vulkan can't create its own surface on it.
     flags |= SDL_WINDOW_VULKAN;
+#endif
+#if defined(__ANDROID__)
+    // Always fullscreen on Android: SDL then hides the system bars (immersive mode), so the game
+    // gets the whole screen (16:9 on the Retroid Pocket 6, not 1920x914) like the desktop
+    // builds' fullscreen. The window mode setting goes through RT64, which has no Android path.
+    flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 #endif
 
     // 16:9, two thirds of the screen's height (in real pixels, so not tiny
@@ -403,8 +414,23 @@ static void set_frequency(uint32_t frequency) {
 // the game queries. What it finds when it probes is decided per port by
 // src/game/controller_pak_hle.cpp's osPfsInitPak.
 // The controls (and the mouse stick), then netplay's say (include/btga_netplay.h).
+#if defined(__ANDROID__)
+// Player 1 also gets the on-screen touch controls, unless one of the game's menus has the input.
+static bool get_n64_input_with_touch(int player_index, uint16_t* buttons_out, float* x_out, float* y_out) {
+    const bool got = btga::get_n64_input_with_mouse(player_index, buttons_out, x_out, y_out);
+    if ((player_index == 0) && !recompinput::game_input_disabled()) {
+        btga::android::add_touch_input(buttons_out, x_out, y_out);
+    }
+    return got;
+}
+#endif
+
 static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y) {
+#if defined(__ANDROID__)
+    const bool answered = get_n64_input_with_touch(controller_num, buttons, x, y);
+#else
     const bool answered = btga::get_n64_input_with_mouse(controller_num, buttons, x, y);
+#endif
     return btga::netplay::controller_read(controller_num, answered, buttons, x, y);
 }
 
@@ -429,6 +455,7 @@ static ultramodern::input::connected_device_info_t get_connected_device_info(int
         .connected_pak = has_pak ? ultramodern::input::Pak::RumblePak : ultramodern::input::Pak::None,
     };
 }
+
 
 // --- Misc callbacks -----------------------------------------------------
 
@@ -501,6 +528,7 @@ void btga_report_fatal_error(const char* message);
     std::abort();
 }
 
+#if !defined(__ANDROID__)
 // Add to Steam (src/main/steam_shortcut.cpp, from the Rage Wars port): it
 // closes Steam first when it's running, which takes a few seconds, so that
 // runs on its own thread, and the launcher's update callback shows the
@@ -659,7 +687,12 @@ static void launcher_update(recompui::LauncherMenu*) {
     btga::netplay::launcher_update(supported_games[0].game_id);
 }
 
+#endif // !__ANDROID__
+
 int main(int argc, char** argv) {
+#if defined(__ANDROID__)
+    btga::android::startup();
+#endif
     btga::cli::parse(argc, argv, version_string);
     btga::netplay::command_line(argc, argv);
     std::set_terminate(report_unhandled_exception_and_abort);
@@ -714,6 +747,10 @@ int main(int argc, char** argv) {
     }
     btga::register_sound_packs();
 
+#if defined(__ANDROID__)
+    btga::android::import_picked_rom(supported_games[0].game_id);
+#endif
+
     recompinput::players::set_single_player_mode(true);
 
     // recompui::config::init_modal() (called from UIState::create_menus(),
@@ -727,6 +764,9 @@ int main(int argc, char** argv) {
     btga::config::add_general_options(recompui::config::create_general_tab(general_tab_options));
     btga::config::add_graphics_options(recompui::config::create_graphics_tab());
     recompui::config::create_controls_tab();
+#if defined(__ANDROID__)
+    btga::config::add_touch_options(recompui::config::create_config_tab("Touch Controls", "touch_controls", false));
+#endif
     {
         recomp::config::Config& sound = recompui::config::create_sound_tab();
         btga::config::add_bt1_sounds_option(sound);
@@ -737,6 +777,7 @@ int main(int argc, char** argv) {
     recompui::config::create_mods_tab();
     btga::netplay::create_menu_tab();
     recompui::config::finalize();
+    btga::netplay::chat_update_profiles(recomp::get_config_path());
     btga::init_mouse_stick();
     // Settings and the ROM from the command line, after the saved ones load.
     btga::cli::apply_after_config(supported_games[0].game_id);
@@ -800,8 +841,13 @@ int main(int argc, char** argv) {
         .get_game_thread_name = get_game_thread_name,
     };
 
+#if defined(__ANDROID__)
+    // On Android its own launcher menu (Change ROM; no Netplay or Add to Steam).
+    btga::android::register_launcher();
+#else
     recompui::register_launcher_init_callback(launcher_init);
     recompui::register_launcher_update_callback(launcher_update);
+#endif
     btga::restart::install(argc, argv);
 
     recomp::start({
@@ -821,6 +867,9 @@ int main(int argc, char** argv) {
     });
 
     NFD_Quit();
+#if defined(__ANDROID__)
+    btga::android::quitting();
+#endif
 
     // The game's threads are never joined by the runtime and may still be
     // blocked on (or spinning over) runtime state when recomp::start
