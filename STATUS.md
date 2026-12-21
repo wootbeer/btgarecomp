@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 234)
+## Overview (as of round 235)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,65 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-21, round 235: Sky: Custom Image (the player's own picture)
+
+The third Sky choice, after round 234's Simple. **Choose Sky Image** (a
+button under the Sky option) takes a picture; **Custom Image** puts it on
+the dome. PC only, off in netplay like the rest of Sky.
+
+How the picture gets drawn: the dome is drawn textured with a stand-in, and
+RT64's texture replacement swaps the player's picture in, full size and
+filtered as RT64 does texture packs.
+
+- The stand-in (`src/game/sky.cpp`) is a 32 x 32 RGBA16 texture at
+  0x80D03000 with every byte 0x3C. All its bytes alike, TMEM holds the same
+  however the load orders them, so RT64's hash of it can be computed ahead
+  of time with RT64's own `TMEMHasher::hash` (version 5): `2fe75dc791e70daf`.
+  It's loaded with a load block (G_TX_WRAP and mask 5 round the sky, so the
+  sample width is the mask's 32; clamped top to bottom, 32 from the tile
+  size). If the picture didn't load, the stand-in shows as it is: a sky
+  blue (58,132,247).
+- The dome now has 32 segments and 17 rings (-90 to 90 degrees), and each
+  ring has one more vertex than segments: the last sits where the first is,
+  at texture s 32, so the picture's edges meet. A band is drawn 15
+  segments at a time (two vertex loads of 16). Texture coordinates make it
+  an equirectangular panorama: s once round, t from straight up (0) to
+  straight down (32). Simple uses the same dome.
+- After a textured dome, the texture state the game had before it is put
+  back (its last G_SETTIMG, the load and render tiles, the render tile's
+  size and G_TEXTURE before that point; G_TEXTURE off if the frame has
+  none). TMEM itself the game's next load fills again.
+- `src/main/sky_config.cpp` (the option, the button, PC only): the picture
+  is read with stb_image (PNG, JPEG, BMP, TGA...), 64 x 32 to 8192 x 4096
+  (RT64 keeps it uncompressed, 128 MB at the most). A 2:1 PNG is copied as
+  it is; anything else is written as a PNG. One 3:1 or wider is taken as
+  the sky alone: it becomes the top half of a 2:1 picture (rows resampled to
+  fit), and the bottom half repeats its bottom row. The result is the app
+  folder's `sky/sky.png` (written beside it, then renamed over it), with a
+  `sky/rt64.json` mapping the stand-in's hash to it (preload, no half-texel
+  shift; rewritten whenever Custom Image is applied, so a newer RT64 hash
+  version can't leave it stale).
+- `lib-patches/RecompFrontend/0024-game-texture-directory.patch`:
+  `recompui::renderer::set_game_texture_directory(path)`, a folder loaded
+  after the mods' texture packs. The sky folder is handed over only while
+  Sky is Custom Image with a picture there (so the picture isn't in video
+  memory otherwise); with none, Custom Image draws Simple.
+
+Checked here, with standalone tests:
+- the dome's display list (vertex loads within the 32-vertex buffer,
+  triangle indices up to 31, 643 commands, the texture commands);
+- RT64's replacement database parser reads the generated rt64.json back as
+  preload, no shift, the same hash;
+- the conversion: a 2:1 PNG copied as is, a 4:1 JPEG made a 2:1 PNG, and
+  too big, too small, not a picture and missing files refused with a
+  message.
+
+Not run in the game (no ROM here). Things to look at first if it's wrong:
+the stand-in's blue instead of the picture (the hash or the folder not
+loaded: RT64's log says whether it loaded the folder), or the picture
+mirrored left to right (the dome assumes the game's world is right-handed,
+Y up).
 
 ## 2026-12-21, round 234: Sky (Graphics tab): Original or Simple
 

@@ -1,7 +1,9 @@
-// Sky (Graphics tab): Original, the game's plain sky colour, or Simple, a
-// soft gradient made here: the level's own sky colour at the horizon, a
-// little deeper overhead. Off in netplay, where every player's picture is
-// the game's own.
+// Sky (Graphics tab, src/main/sky_config.cpp): Original, the game's plain
+// sky colour; Simple, a soft gradient made here (the level's own sky colour
+// at the horizon, a little deeper overhead); or Custom Image, the player's
+// own panorama on the same dome, through RT64's texture replacement (see
+// sky_texture_hash()). Off in netplay, where every player's picture is the
+// game's own.
 //
 // The game clears the screen to the level's sky colour (func_8007A250's
 // G_SETFILLCOLOR / G_FILLRECT, src/game/widescreen.cpp) and draws the 3D
@@ -15,7 +17,8 @@
 // it all in send_dl), so the game's memory is never left changed.
 //
 // Ours sit at 0x80D00000, memory nothing else uses (the display lists end at
-// 0x80CC0000, the runtime's dummy framebuffer starts at 0x80E00000).
+// 0x80CC0000, the runtime's dummy framebuffer starts at 0x80E00000), outside
+// netplay's memory check (which ends at 0x80C00000).
 //
 // Testing switch: BTGA_SKY_LOG=1 logs what each of the first frames found.
 #include <algorithm>
@@ -30,6 +33,14 @@
 
 #include "recomp.h"
 #include "ultramodern/renderer_context.hpp"
+
+#if defined(_MSC_VER)
+#include <intrin.h> // the TMEM hasher's _BitScanForward64
+#endif
+#include "xxHash/xxh3.h"
+#include "shared/rt64_f3d_defines.h"
+#include "common/rt64_load_types.h"
+#include "common/rt64_tmem_hasher.h"
 
 #include "btga_config.h"
 #include "btga_netplay.h"
@@ -179,42 +190,72 @@ namespace {
     }
 
     // The dome: kSegments around, rings from straight down to straight up.
-    constexpr int kSegments = 16; // two rings fill the 32-vertex buffer
-    constexpr float kRingDegrees[] = { -90.0f, -20.0f, 0.0f, 6.0f, 15.0f, 28.0f, 45.0f, 65.0f, 90.0f };
+    // Each ring has a vertex more than it has segments, the last one where
+    // the first is, so a picture's left and right edges meet there.
+    constexpr int kSegments = 32;
+    constexpr float kRingDegrees[] = { -90.0f, -60.0f, -30.0f, -15.0f, -5.0f, 0.0f, 5.0f, 10.0f, 15.0f, 22.5f, 30.0f,
+        40.0f, 50.0f, 60.0f, 70.0f, 80.0f, 90.0f };
     constexpr int kRings = sizeof(kRingDegrees) / sizeof(kRingDegrees[0]);
+    constexpr int kRingVertices = kSegments + 1;
+    constexpr int kChunk = 15; // segments drawn a vertex load: 2 x 16 vertices
     constexpr double kUnit = 1000.0; // the vertices' radius
+    constexpr double kPi = 3.14159265358979;
 
     constexpr uint32_t kSkyArea = 0x80D00000;
-    constexpr uint32_t kVertices = kSkyArea;            // kRings * kSegments * 16 bytes
-    constexpr uint32_t kViewLists = kSkyArea + 0x1000;  // one a view
-    constexpr uint32_t kViewListSize = 0x800;
-    constexpr uint32_t kViewMatrix = 0x780;             // within a view's list
+    constexpr uint32_t kVertices = kSkyArea;            // kRings * kRingVertices * 16 bytes
+    constexpr uint32_t kTexture = kSkyArea + 0x3000;    // the custom image's stand-in, kTextureBytes
+    constexpr uint32_t kViewLists = kSkyArea + 0x4000;  // one a view
+    constexpr uint32_t kViewListSize = 0x2000;
+    constexpr uint32_t kViewMatrix = 0x1FC0;            // within a view's list
     constexpr int kMaxViews = 4;
+    static_assert(kRings * kRingVertices * 16 <= 0x3000, "the dome's vertices overlap the texture");
+
+    // The custom image's stand-in: a 32 x 32 RGBA16 texture, every byte
+    // kTextureByte. RT64 replaces it with the player's picture (a texture
+    // pack of ours: its hash, sky_texture_hash(), in sky/rt64.json). All its
+    // bytes alike, it's the same in TMEM however a load orders them, so its
+    // hash is known before the game draws it. Shown as it is (a sky blue,
+    // 58,132,247) if the picture didn't load.
+    constexpr int kTextureSize = 32;
+    constexpr uint32_t kTextureBytes = kTextureSize * kTextureSize * 2;
+    constexpr uint8_t kTextureByte = 0x3C;
+    constexpr uint16_t kTextureLine = kTextureSize * 2 / 8; // in 64-bit words
 
     struct Rgb {
         double r, g, b;
     };
 
-    void write_vertices(uint8_t* rdram, Rgb horizon) {
+    void write_vertices(uint8_t* rdram, Rgb horizon, bool textured) {
         // A little deeper and bluer overhead.
         const Rgb zenith = { horizon.r * 0.82, horizon.g * 0.87, horizon.b * 0.95 + (255.0 - horizon.b) * 0.05 };
         uint32_t at = kVertices;
         for (int ring = 0; ring < kRings; ring++) {
-            const double elevation = kRingDegrees[ring] * 3.14159265358979 / 180.0;
+            const double degrees = kRingDegrees[ring];
+            const double elevation = degrees * kPi / 180.0;
             const double t = elevation > 0.0 ? std::pow(std::sin(elevation), 0.7) : 0.0;
             const auto channel = [t](double h, double z) { return (uint32_t)std::clamp(std::lround(h + (z - h) * t), 0L, 255L); };
-            const uint32_t rgba = (channel(horizon.r, zenith.r) << 24) | (channel(horizon.g, zenith.g) << 16) |
+            const uint32_t rgba = textured ? 0xFFFFFFFFu : (channel(horizon.r, zenith.r) << 24) | (channel(horizon.g, zenith.g) << 16) |
                 (channel(horizon.b, zenith.b) << 8) | 0xFF;
-            for (int s = 0; s < kSegments; s++) {
-                const double around = s * 2.0 * 3.14159265358979 / kSegments;
+            // A panorama: left to right all the way round, top to bottom
+            // straight up to straight down (texture coordinates s10.5).
+            const int16_t tc = (int16_t)std::lround((90.0 - degrees) / 180.0 * kTextureSize * 32.0);
+            for (int s = 0; s < kRingVertices; s++) {
+                const double around = s * 2.0 * kPi / kSegments;
                 const int16_t x = (int16_t)std::lround(kUnit * std::cos(elevation) * std::cos(around));
                 const int16_t y = (int16_t)std::lround(kUnit * std::sin(elevation));
                 const int16_t z = (int16_t)std::lround(kUnit * std::cos(elevation) * std::sin(around));
+                const int16_t sc = (int16_t)(s * kTextureSize * 32 / kSegments);
                 put(rdram, at, ((uint32_t)(uint16_t)x << 16) | (uint16_t)y);
                 put(rdram, at + 4, (uint32_t)(uint16_t)z << 16);
-                put(rdram, at + 8, 0);
+                put(rdram, at + 8, ((uint32_t)(uint16_t)sc << 16) | (uint16_t)tc);
                 put(rdram, at + 12, rgba);
                 at += 16;
+            }
+        }
+        if (textured) {
+            const uint32_t word4 = kTextureByte * 0x01010101u;
+            for (uint32_t i = 0; i < kTextureBytes; i += 4) {
+                put(rdram, kTexture + i, word4);
             }
         }
     }
@@ -234,9 +275,23 @@ namespace {
         }
     };
 
+    // gDPSetCombineLERP with both cycles the same.
+    constexpr uint64_t combine(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t aa, uint32_t ab, uint32_t ac, uint32_t ad) {
+        const uint32_t w0 = 0xFC000000u | (a & 0xF) << 20 | (c & 0x1F) << 15 | (aa & 7) << 12 | (ac & 7) << 9 | (a & 0xF) << 5 | (c & 0x1F);
+        const uint32_t w1 = (b & 0xF) << 28 | (b & 0xF) << 24 | (aa & 7) << 21 | (ac & 7) << 18 | (d & 7) << 15 | (ab & 7) << 12 |
+            (ad & 7) << 9 | (d & 7) << 6 | (ab & 7) << 3 | (ad & 7);
+        return (uint64_t)w0 << 32 | w1;
+    }
+    constexpr uint32_t kCC0 = 31, kCCShade = 4, kCCTexel0 = 1, kAC0 = 7, kAC1 = 6, kACShade = 4;
+    constexpr uint64_t kCombineShade = combine(kCC0, kCC0, kCC0, kCCShade, kAC0, kAC0, kAC0, kACShade);   // G_CC_SHADE
+    constexpr uint64_t kCombineTexture = combine(kCC0, kCC0, kCC0, kCCTexel0, kAC0, kAC0, kAC0, kAC1);  // texture, opaque
+    static_assert(kCombineShade == 0xFCFFFFFFFFFE793Cull, "G_CC_SHADE");
+
     // View `view`'s list: the game's projection load `original`, then the
-    // dome around `eye`. Its address, or 0.
-    uint32_t write_view_list(uint8_t* rdram, int view, const Command& original, const Eye& eye) {
+    // dome around `eye`; for a textured one, `restore` after it (the texture
+    // state as the game had it, texture_state()). Its address, or 0.
+    uint32_t write_view_list(uint8_t* rdram, int view, const Command& original, const Eye& eye, bool textured,
+        const std::vector<uint64_t>& restore) {
         const uint32_t list = kViewLists + (uint32_t)view * kViewListSize;
         const uint32_t matrix = list + kViewMatrix;
         // Well inside the far plane, so none of it is cut off there.
@@ -263,29 +318,55 @@ namespace {
         // or texture coordinate generation.
         ok = ok && out.cmd(0xD9000000 | (~(0x00000001u | 0x00000004u | 0x00000600u | 0x00010000u | 0x00020000u | 0x00040000u |
             0x00080000u | 0x00200000u) & 0xFFFFFF), 0x00200004u);
-        // gDPSetOtherMode: one cycle, perspective, no dithering;
+        // gDPSetOtherMode: one cycle, perspective, bilinear, no dithering;
         // G_RM_OPA_SURF, G_RM_OPA_SURF2 (opaque, no depth compare or update).
         ok = ok && out.cmd(0xEF000000 | 0x00082CF0u, 0x0F0A4000u);
-        ok = ok && out.cmd(0xFCFFFFFF, 0xFFFE793C);            // gDPSetCombineMode(G_CC_SHADE, G_CC_SHADE)
+        if (textured) {
+            const uint64_t cc = kCombineTexture;
+            ok = ok && out.cmd((uint32_t)(cc >> 32), (uint32_t)cc);
+            ok = ok && out.cmd(0xD7000002, 0xFFFFFFFF);        // gSPTexture(0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON)
+            // gDPLoadTextureBlock(kTexture, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
+            // G_TX_WRAP, G_TX_CLAMP, 5, 0, ...): round the sky it wraps, top to bottom not.
+            ok = ok && out.cmd(0xFD100000, phys(kTexture));    // gDPSetTextureImage
+            ok = ok && out.cmd(0xF5100000, 0x07080050);        // gDPSetTile(G_TX_LOADTILE)
+            ok = ok && out.cmd(0xE6000000, 0);                 // gDPLoadSync
+            ok = ok && out.cmd(0xF3000000, 0x07000000 | (kTextureSize * kTextureSize - 1) << 12 |
+                ((2048 + kTextureLine - 1) / kTextureLine));   // gDPLoadBlock
+            ok = ok && out.cmd(0xE7000000, 0);                 // gDPPipeSync
+            ok = ok && out.cmd(0xF5100000 | (uint32_t)kTextureLine << 9, 0x00080050); // gDPSetTile(G_TX_RENDERTILE)
+            ok = ok && out.cmd(0xF2000000, (uint32_t)(kTextureSize - 1) * 4 << 12 | (uint32_t)(kTextureSize - 1) * 4); // gDPSetTileSize
+        }
+        else {
+            ok = ok && out.cmd((uint32_t)(kCombineShade >> 32), (uint32_t)kCombineShade);
+        }
         // gEXMatrixGroupNoInterpolate(G_EX_PUSH, G_MTX_MODELVIEW, G_EX_EDIT_NONE):
         // the dome only follows the camera, whose turning RT64 smooths anyway.
         ok = ok && out.cmd(0x6400000C, 0);
         ok = ok && out.cmd(0x1, 0);
         ok = ok && out.cmd(0xDA380002, phys(matrix));          // gSPMatrix(G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_PUSH)
         for (int ring = 0; ring + 1 < kRings && ok; ring++) {
-            const uint32_t lower = kVertices + (uint32_t)(ring * kSegments) * 16;
-            const uint32_t upper = lower + kSegments * 16;
-            ok = ok && out.cmd(0x01000000 | (kSegments << 12) | ((0 + kSegments) << 1), phys(lower));          // gSPVertex(lower, kSegments, 0)
-            ok = ok && out.cmd(0x01000000 | (kSegments << 12) | ((kSegments + kSegments) << 1), phys(upper)); // gSPVertex(upper, kSegments, kSegments)
-            for (int s = 0; s < kSegments && ok; s++) {
-                const uint32_t a0 = s, a1 = (s + 1) % kSegments, b0 = kSegments + s, b1 = kSegments + (s + 1) % kSegments;
-                ok = out.cmd(0x06000000 | (a0 * 2) << 16 | (a1 * 2) << 8 | (b1 * 2),   // gSP2Triangles
-                    (a0 * 2) << 16 | (b1 * 2) << 8 | (b0 * 2));
+            for (int s0 = 0; s0 < kSegments && ok; s0 += kChunk) {
+                const uint32_t k = (uint32_t)std::min(kChunk, kSegments - s0);
+                const uint32_t lower = kVertices + (uint32_t)(ring * kRingVertices + s0) * 16;
+                const uint32_t upper = lower + kRingVertices * 16;
+                const uint32_t n = k + 1;
+                ok = ok && out.cmd(0x01000000 | n << 12 | (0 + n) << 1, phys(lower));  // gSPVertex(lower, n, 0)
+                ok = ok && out.cmd(0x01000000 | n << 12 | (n + n) << 1, phys(upper));  // gSPVertex(upper, n, n)
+                for (uint32_t j = 0; j < k && ok; j++) {
+                    const uint32_t a0 = j, a1 = j + 1, b0 = n + j, b1 = n + j + 1;
+                    ok = out.cmd(0x06000000 | (a0 * 2) << 16 | (a1 * 2) << 8 | (b1 * 2),   // gSP2Triangles
+                        (a0 * 2) << 16 | (b1 * 2) << 8 | (b0 * 2));
+                }
             }
         }
         ok = ok && out.cmd(0xD8380002, 64);                    // gSPPopMatrix(G_MTX_MODELVIEW)
         ok = ok && out.cmd(0x6400000D, 1);                     // gEXPopMatrixGroup(G_MTX_MODELVIEW)
         ok = ok && out.cmd(0xE7000000, 0);                     // gDPPipeSync
+        if (textured) {
+            for (uint64_t c : restore) {
+                ok = ok && out.cmd((uint32_t)(c >> 32), (uint32_t)c);
+            }
+        }
         ok = ok && out.cmd(0x6400001C, 0);                     // gEXPopCombineMode
         ok = ok && out.cmd(0x6400001A, 0);                     // gEXPopOtherMode
         ok = ok && out.cmd(0x6400002A, 0);                     // gEXPopGeometryMode
@@ -327,7 +408,44 @@ namespace {
 
     int logged_frames = 0;
 
-    void add_sky(uint8_t* rdram, uint32_t root) {
+    // The texture state a textured dome changes, as the game had it before
+    // command `at`: its texture image, load and render tiles and their size,
+    // and G_TEXTURE (the frame's last one if none came before; off if it has
+    // none). TMEM itself the game's next texture loads again.
+    std::vector<uint64_t> texture_state(const std::vector<Command>& commands, size_t at) {
+        std::vector<uint64_t> state;
+        auto last = [&](auto match) -> const Command* {
+            for (size_t i = at; i-- > 0;) {
+                if (match(commands[i])) {
+                    return &commands[i];
+                }
+            }
+            return nullptr;
+        };
+        const auto op = [](const Command& c) { return c.w0 >> 24; };
+        const auto tile = [](const Command& c) { return (c.w1 >> 24) & 7; };
+        const Command* image = last([&](const Command& c) { return op(c) == 0xFD; });
+        const Command* load_tile = last([&](const Command& c) { return op(c) == 0xF5 && tile(c) == 7; });
+        const Command* render_tile = last([&](const Command& c) { return op(c) == 0xF5 && tile(c) == 0; });
+        const Command* render_size = last([&](const Command& c) { return op(c) == 0xF2 && tile(c) == 0; });
+        for (const Command* c : { image, load_tile, render_tile, render_size }) {
+            if (c != nullptr) {
+                state.push_back((uint64_t)c->w0 << 32 | c->w1);
+            }
+        }
+        const Command* texture = last([&](const Command& c) { return op(c) == 0xD7; });
+        if (texture == nullptr) {
+            for (size_t i = commands.size(); i-- > 0 && texture == nullptr;) {
+                if (op(commands[i]) == 0xD7) {
+                    texture = &commands[i];
+                }
+            }
+        }
+        state.push_back(texture != nullptr ? ((uint64_t)texture->w0 << 32 | texture->w1) : 0xD700000000000000ull);
+        return state;
+    }
+
+    void add_sky(uint8_t* rdram, uint32_t root, bool textured) {
         static const bool log = std::getenv("BTGA_SKY_LOG") != nullptr;
         const uint32_t state = word(rdram, kPlayState);
         if (state != 3 && state != 5 && state != 7) {
@@ -383,14 +501,14 @@ namespace {
         }
         int written = 0;
         if (!found.empty() && (int)found.size() <= kMaxViews) {
-            write_vertices(rdram, horizon);
+            write_vertices(rdram, horizon, textured);
             for (const auto& [i, eye] : found) {
                 const Command& c = commands[i];
                 const bool once = std::count_if(commands.begin(), commands.end(), [&](const Command& o) { return o.address == c.address; }) == 1;
                 if (!once) {
                     continue;
                 }
-                const uint32_t list = write_view_list(rdram, written, c, eye);
+                const uint32_t list = write_view_list(rdram, written, c, eye, textured, texture_state(commands, i));
                 if (list != 0) {
                     set_command(rdram, c.address, 0xDE000000u, list); // G_DL, call
                     written++;
@@ -423,9 +541,9 @@ namespace {
         void send_dl(const OSTask* task) override {
             uint8_t* rdram = sky_rdram;
             // Off in netplay: every player sees the game's own sky.
-            if (rdram != nullptr && sky_mode.load(std::memory_order_relaxed) == 1 && !btga::netplay::session_active() &&
-                !btga::netplay::deterministic()) {
-                add_sky(rdram, (uint32_t)task->t.data_ptr);
+            const int mode = sky_mode.load(std::memory_order_relaxed);
+            if (rdram != nullptr && mode != 0 && !btga::netplay::session_active() && !btga::netplay::deterministic()) {
+                add_sky(rdram, (uint32_t)task->t.data_ptr, mode == 2);
             }
             inner->send_dl(task);
             // Back as the game left them, newest change first.
@@ -447,6 +565,29 @@ namespace {
 
 void btga::set_sky_mode(int mode) {
     sky_mode.store(mode, std::memory_order_relaxed);
+}
+
+// RT64's hash of the custom image's stand-in, as its texture cache computes
+// it for the dome's render tile (RT64::TextureManager::uploadTexture): TMEM
+// as the load leaves it (every byte kTextureByte), the tile, 32 x 32, no TLUT.
+uint64_t btga::sky_texture_hash() {
+    std::vector<uint8_t> tmem(4096, kTextureByte);
+    RT64::LoadTile tile{};
+    tile.fmt = G_IM_FMT_RGBA;
+    tile.siz = G_IM_SIZ_16b;
+    tile.line = kTextureLine;
+    tile.tmem = 0;
+    tile.cms = 0; // wrap
+    tile.cmt = G_TX_CLAMP;
+    tile.masks = 5;
+    tile.maskt = 0;
+    tile.lrs = (kTextureSize - 1) * 4;
+    tile.lrt = (kTextureSize - 1) * 4;
+    return RT64::TMEMHasher::hash(tmem.data(), tile, kTextureSize, kTextureSize, 0, RT64::TMEMHasher::CurrentHashVersion);
+}
+
+uint32_t btga::sky_texture_hash_version() {
+    return RT64::TMEMHasher::CurrentHashVersion;
 }
 
 std::unique_ptr<ultramodern::renderer::RendererContext> btga::wrap_sky_renderer(

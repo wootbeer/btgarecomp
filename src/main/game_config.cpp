@@ -207,15 +207,7 @@ void btga::config::add_graphics_options(recomp::config::Config& graphics) {
     );
 
 #if !defined(__ANDROID__)
-    graphics.add_enum_option(
-        "sky",
-        "Sky",
-        "<b>Simple</b> gives the plain sky behind the levels a soft gradient: the level's own sky colour "
-        "at the horizon, a little deeper overhead. <b>Original</b> is the game's flat colour. "
-        "Netplay always shows the original sky.",
-        { {0u, "Original", "Original"}, {1u, "Simple", "Simple"} },
-        0u
-    );
+    btga::config::add_sky_options(graphics);
 #endif
 
     btga::config::add_frame_generation_options(graphics);
@@ -237,12 +229,6 @@ void btga::config::add_graphics_options(recomp::config::Config& graphics) {
         [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
             btga::set_steady_scenery(std::get<uint32_t>(value) != 0);
         });
-#if !defined(__ANDROID__)
-    graphics.add_option_change_callback("sky",
-        [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
-            btga::set_sky_mode(static_cast<int>(std::get<uint32_t>(value)));
-        });
-#endif
     graphics.add_option_change_callback("draw_distance",
         [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
             btga::set_draw_distance(static_cast<int>(std::get<uint32_t>(value)));
