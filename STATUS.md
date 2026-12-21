@@ -75,9 +75,9 @@ original 2026-09-18 plan and are long out of date.
 The Android side of round 233 (main's entry below has the shared part: the
 build ID, the stick, the chat). Main's work merged in first (rounds
 231-233); `src/` and `include/` are now the same on both branches apart
-from `src/android/`, and both give the same netplay build ID
-(`e611da3f7a13` at this point: `git ls-tree` over the files
-`cmake/NetplayBuildId.cmake` lists, hashed).
+from `src/android/`, and both give the same netplay build ID (`git
+ls-tree` over the files `cmake/NetplayBuildId.cmake` lists, hashed;
+checked equal on both branches' heads).
 
 - `BTGA_NETPLAY` is on for Android too (the runtime's patches, deterministic
   mode included, now apply there).
