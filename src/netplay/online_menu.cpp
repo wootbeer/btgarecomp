@@ -909,14 +909,22 @@ namespace {
                 "Settings for everyone: " + settings_line(btga::netplay::describe_settings(btga::netplay::session_settings_in_use())),
                 kSmallSize, theme::color::TextDim);
         }
+#if defined(__ANDROID__)
+        text_label(context, session_card, "Chat: CHAT on the screen, or the Chat button (Controls tab).", kSmallSize, theme::color::TextDim);
+#else
         text_label(context, session_card, "Chat: T (Controls tab: Chat). Enter sends, Escape closes.", kSmallSize, theme::color::TextDim);
+#endif
         // Out of the session, back to the Netplay screen: the game can't
         // leave a session as it runs, so it starts again.
         Button* leave = context.create_element<Button>(session_card, "Leave Game", ButtonStyle::Danger, ButtonSize::Large);
         leave->add_pressed_callback([] {
             recompui::open_choice_prompt(
                 "Leave this game?",
+#if defined(__ANDROID__)
+                "The game closes: open it again to play online. Anyone still in the game plays on without you.",
+#else
                 "The game restarts on the Netplay screen. Anyone still in the game plays on without you.",
+#endif
                 "Leave",
                 "Cancel",
                 [] {

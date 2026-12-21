@@ -69,8 +69,12 @@ namespace {
 namespace {
     // Leave Game: the game again, on the Netplay screen, once this one has
     // closed its session. The BTGA_NETPLAY test variable stays behind.
+    // Not on Android, where the system starts the app: it closes, and the
+    // player opens it again.
     void start_again_on_netplay_screen() {
-#ifdef _WIN32
+#if defined(__ANDROID__)
+        return;
+#elif defined(_WIN32)
         SetEnvironmentVariableW(L"BTGA_NETPLAY", nullptr);
         wchar_t path[MAX_PATH * 4];
         DWORD length = GetModuleFileNameW(nullptr, path, (DWORD)std::size(path));

@@ -11,6 +11,10 @@
 // seconds, and every PC drops more than twelve of a player's in 30 seconds.
 // Text is printable ASCII only, at most kChatMaxLength, and shown as text
 // (recompui escapes it), never as markup.
+// On Android (from the Rage Wars port's): the CHAT button on the screen
+// (src/android/touch_controls.cpp) or a controller's left stick click opens
+// it, with the on-screen keyboard; the box moves up above the keyboard while
+// typing.
 // The keys and buttons it takes (the one that opens it, Enter that sends,
 // Escape that closes, every one while it's open) are kept from the game
 // until let go: the game reads their state, not their events, and Enter is
@@ -18,8 +22,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -35,6 +41,7 @@
 #include "elements/ui_container.h"
 #include "elements/ui_label.h"
 
+#include "btga_netplay.h"
 #include "messages.h"
 #include "session.h"
 
@@ -43,8 +50,18 @@ namespace {
     using clock = std::chrono::steady_clock;
 
     constexpr size_t kShownLines = 6;   // while not typing, the newest, for kLineTime
+#if defined(__ANDROID__)
+    constexpr size_t kTypingLines = 6;  // while typing (between the keyboard and the screen's top)
+#else
     constexpr size_t kTypingLines = 10; // while typing
+#endif
     constexpr auto kLineTime = std::chrono::seconds(12);
+    // The box's bottom edge, up from the screen's; on a phone, while typing,
+    // above the on-screen keyboard, which covers about the lower half.
+    constexpr float kBoxBottom = 24.0f;
+#if defined(__ANDROID__)
+    constexpr float kBoxBottomTyping = 58.0f;
+#endif
     constexpr size_t kRateCount = 10;   // messages in any kRateWindow
     constexpr auto kRateWindow = std::chrono::seconds(30);
     using recompinput::GameInput;
@@ -133,6 +150,11 @@ namespace {
     void close_chat() {
         open = false;
         swallow_open_text = false;
+#if defined(__ANDROID__)
+        // The on-screen keyboard goes with it (on a desktop text input stays
+        // on for the keyboards; on Android it's the keyboard shown).
+        SDL_StopTextInput();
+#endif
     }
 
     // Escape: what's typed goes, then the line closes.
@@ -322,7 +344,7 @@ namespace {
         chat_box = chat_context.create_element<Container>(root, FlexDirection::Column, JustifyContent::FlexEnd);
         chat_box->set_position(Position::Absolute);
         chat_box->set_left(1.5f, Unit::Percent);
-        chat_box->set_bottom(24.0f, Unit::Percent);
+        chat_box->set_bottom(kBoxBottom, Unit::Percent);
         chat_box->set_width(34.0f, Unit::Percent);
         chat_box->set_padding(8.0f);
         chat_box->set_gap(2.0f);
@@ -402,9 +424,72 @@ void btga::netplay::chat_set_defaults() {
     recompinput::set_game_input_description(GameInput::OPEN_CHAT,
         "Netplay: opens the chat line. "
         "Enter sends, Escape clears it and then closes it; on a controller this button sends and B closes.");
-    // T; Enter is Start (pause) here. No controller button by default (its
-    // buttons are all the game's), though one can be bound.
+    // T; Enter is Start (pause) here. No controller button by default on a
+    // PC (its buttons are all the game's), though one can be bound.
     recompinput::set_default_mapping_for_keyboard(GameInput::OPEN_CHAT, { InputField::keyboard(SDL_SCANCODE_T) });
+#if defined(__ANDROID__)
+    // On a phone a controller is often all there is (with the on-screen
+    // keyboard to type on): the left stick's click, free by default.
+    recompinput::set_default_mapping_for_controller(GameInput::OPEN_CHAT,
+        { InputField::controller_digital(SDL_CONTROLLER_BUTTON_LEFTSTICK) });
+#endif
+}
+
+// Once on Android (a marker file beside the controls config): profiles saved
+// before netplay was in the Android build have no Chat binding; those get the
+// defaults above. Bindings someone set stay.
+void btga::netplay::chat_update_profiles(const std::filesystem::path& config_dir) {
+#if defined(__ANDROID__)
+    const std::filesystem::path marker = config_dir / "chat_defaults_android_v1";
+    std::error_code ec;
+    if (std::filesystem::exists(marker, ec)) {
+        return;
+    }
+    namespace profiles = recompinput::profiles;
+    for (int profile = 0; profile < profiles::get_input_profile_count(); profile++) {
+        const recompinput::InputDevice device = profiles::get_input_profile_device(profile);
+        if (device != recompinput::InputDevice::Controller && device != recompinput::InputDevice::Keyboard) {
+            continue;
+        }
+        bool empty = true;
+        for (size_t slot = 0; slot < recompinput::num_bindings_per_input; slot++) {
+            empty = empty && profiles::get_input_binding(profile, GameInput::OPEN_CHAT, slot).is_empty();
+        }
+        if (empty) {
+            profiles::reset_input_binding(profile, device, GameInput::OPEN_CHAT);
+        }
+    }
+    profiles::save_controls_config(config_dir / "controls.json");
+    FILE* f = std::fopen(marker.string().c_str(), "w");
+    if (f != nullptr) {
+        std::fputs("Chat: the default bindings given where nothing was set.\n", f);
+        std::fclose(f);
+    }
+#else
+    (void)config_dir;
+#endif
+}
+
+// The CHAT button on a phone's screen (src/android/touch_controls.cpp, from
+// its UI thread).
+int btga::netplay::chat_button_state() {
+    std::lock_guard lock{ chat_mutex };
+    if (!btga::netplay::active() || allowed.load() == 0 || recompinput::game_input_disabled()) {
+        return 0;
+    }
+    return open ? 2 : 1;
+}
+
+void btga::netplay::chat_open_by_button() {
+    std::lock_guard lock{ chat_mutex };
+    if (!btga::netplay::active() || allowed.load() == 0 || recompinput::game_input_disabled()) {
+        return;
+    }
+    if (open) {
+        SDL_StartTextInput(); // open already: the keyboard back, if it was put away
+        return;
+    }
+    open_chat(false, false);
 }
 
 std::string btga::netplay::chat_sanitize(std::string_view text) {
@@ -484,6 +569,9 @@ void btga::netplay::chat_tick() {
     }
     else {
         chat_box->set_display(Display::Flex);
+#if defined(__ANDROID__)
+        chat_box->set_bottom(typing_now ? kBoxBottomTyping : kBoxBottom, Unit::Percent);
+#endif
         chat_box->set_background_color(theme::color::ModalOverlay, typing_now ? 200 : 110);
         for (size_t i = 0; i < line_labels.size(); i++) {
             if (i < show.size()) {

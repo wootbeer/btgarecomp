@@ -439,9 +439,13 @@ extern "C" void btga_frame_clear(uint8_t* rdram, recomp_context* ctx) {
     // rectangles in the 4:3 area for the rest of this letterboxed frame (RT64 resets extended
     // state at the start of every frame). Fill-mode clears, like the black above, still stretch.
     // Android only so far: the PC build never showed the flash, and keeps its rendering until
-    // the change has been tried there.
-    dl.cmd(0xE0525464, 0x10000064); // gEXEnable
-    dl.cmd(0x64000033, 0x2);        // gEXSetRectAspect(G_EX_ASPECT_ADJUST)
+    // the change has been tried there. Not in netplay (the deterministic
+    // mode): the commands go into the game's display list, so the game's
+    // memory would differ from a PC's, which reads as a desync.
+    if (!btga::netplay::deterministic()) {
+        dl.cmd(0xE0525464, 0x10000064); // gEXEnable
+        dl.cmd(0x64000033, 0x2);        // gEXSetRectAspect(G_EX_ASPECT_ADJUST)
+    }
 #endif
     MEM_W(0x24, frame) = (int32_t)(uint32_t)dl.head;
 }

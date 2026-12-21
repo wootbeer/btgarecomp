@@ -8,6 +8,9 @@
 #if defined(_WIN32)
 #include <Windows.h>
 #include <winhttp.h>
+#elif defined(__ANDROID__)
+#include <jni.h>
+#include "SDL_system.h"
 #endif
 
 std::string btga::netplay::http::escape(const std::string& text) {
@@ -86,6 +89,54 @@ bool btga::netplay::http::get(const std::string& url, std::string& body, int tim
     }
     WinHttpCloseHandle(session);
     return ok;
+}
+
+#elif defined(__ANDROID__)
+
+// Android has no curl program: BattleTanxActivity.httpGet (Java's
+// HttpURLConnection; http and https only, no redirects, 64 KB at most)
+// fetches it, answering the body, a line break and the status, as the curl
+// below is asked to, or null. From the Rage Wars port's.
+bool btga::netplay::http::get(const std::string& url, std::string& body, int timeout_seconds) {
+    body.clear();
+    if (std::any_of(url.begin(), url.end(), [](char c) { return (unsigned char)c < 0x20 || (unsigned char)c >= 0x7F; })) {
+        return false;
+    }
+    JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+    jobject activity = (jobject)SDL_AndroidGetActivity();
+    if (env == nullptr || activity == nullptr) {
+        return false;
+    }
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID method = env->GetStaticMethodID(cls, "httpGet", "(Ljava/lang/String;I)Ljava/lang/String;");
+    jstring answer = nullptr;
+    if (method != nullptr) {
+        jstring jurl = env->NewStringUTF(url.c_str());
+        answer = (jstring)env->CallStaticObjectMethod(cls, method, jurl, (jint)timeout_seconds);
+        env->DeleteLocalRef(jurl);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        answer = nullptr;
+    }
+    if (answer != nullptr) {
+        const char* chars = env->GetStringUTFChars(answer, nullptr);
+        if (chars != nullptr) {
+            body = chars;
+            env->ReleaseStringUTFChars(answer, chars);
+        }
+        env->DeleteLocalRef(answer);
+    }
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+    size_t newline = body.rfind('\n');
+    if (newline == std::string::npos) {
+        body.clear();
+        return false;
+    }
+    std::string status = body.substr(newline + 1);
+    body.resize(newline);
+    return status == "200";
 }
 
 #else

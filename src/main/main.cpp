@@ -32,6 +32,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
+#include <TlHelp32.h>
+#include <cwchar>
 #include "SDL.h"
 #include "SDL_syswm.h"
 #else
@@ -124,6 +126,35 @@ static RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
 // window;` and reads it directly -- not `static`, needs external linkage.
 SDL_Window* window = nullptr;
 
+// DS4Windows reads a PlayStation controller itself and shows it to games as
+// an Xbox 360 controller. With it running and HidHide not hiding the real
+// one, SDL's own PlayStation driver opening the same controller closed the
+// game on launch (PaxDino's issue 7, trwrecomp's fix). So while DS4Windows
+// runs, SDL sees PlayStation controllers through Windows' generic path
+// instead (the DS4Windows Xbox controller is the one to play with anyway).
+// Players without it keep the PlayStation driver (rumble, light bar).
+// SDL_JOYSTICK_HIDAPI_PS4 / _PS5 set in the environment still win.
+static void avoid_ds4windows_conflict() {
+#ifdef _WIN32
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    bool running = false;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Process32FirstW(snapshot, &entry); more && !running; more = Process32NextW(snapshot, &entry)) {
+        running = _wcsicmp(entry.szExeFile, L"DS4Windows.exe") == 0;
+    }
+    CloseHandle(snapshot);
+    if (running) {
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "0");
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "0");
+        fprintf(stderr, "[BTGA] DS4Windows is running: SDL's PlayStation driver is off\n");
+    }
+#endif
+}
+
 static ultramodern::gfx_callbacks_t::gfx_data_t create_gfx() {
 
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
@@ -133,6 +164,7 @@ static ultramodern::gfx_callbacks_t::gfx_data_t create_gfx() {
     // out bigger than the screen and cropped (the Rage Wars port's round 144).
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    avoid_ds4windows_conflict();
 
     // The community controller list (assets/gamecontrollerdb.txt, from
     // SDL_GameControllerDB), for pads SDL doesn't know itself (an 8BitDo
@@ -569,8 +601,32 @@ namespace {
     }
 }
 
+// About (the launcher's menu): who made it, what it's built with, and a
+// button to the author's GitHub. The full license notices ship in the
+// release's licenses folder (tools/package-windows.ps1, package-linux.sh).
+static void show_about() {
+    recompui::open_choice_prompt(
+        "About",
+        program_name + " " + version_string + "\n"
+        "by wootbeer\n"
+        "\n"
+        "An unofficial PC port, made by statically recompiling the N64 game. "
+        "Not affiliated with the game's rights holders.\n"
+        "\n"
+        "Built with N64Recomp and N64ModernRuntime (Mr-Wiseguy and contributors), "
+        "RT64 (Dario and contributors) and RecompFrontend (the N64Recomp contributors). "
+        "Lossless Scaling frame generation uses lsfg-vk (PancakeTAS) and DXVK's shader compiler. "
+        "Also SDL2, RmlUi, FreeType, lunasvg, nativefiledialog-extended, zstd, miniz, stb, xxHash "
+        "and SDL_GameControllerDB; fonts Exo 2, Noto Emoji and PromptFont.\n"
+        "\n"
+        "Their licenses are in the game's licenses folder.",
+        "wootbeer on GitHub", "Close",
+        [] { SDL_OpenURL("https://github.com/wootbeer"); }, nullptr,
+        recompui::ButtonStyle::Primary, recompui::ButtonStyle::Tertiary, true);
+}
+
 // The launcher's menu: Start Game, Netplay (when it's built in), Settings,
-// Add to Steam and Exit. Controls and Mods only opened Settings at their tabs,
+// Add to Steam, About and Exit. Controls and Mods only opened Settings at their tabs,
 // which are still there; without them the menu stays clear of the title (the
 // Rage Wars port's rounds 142 and 143). The title is 25% from the top and the
 // menu 25% from the bottom (the frontend's), well inside the edges a TV may
@@ -591,6 +647,7 @@ static void launcher_init(recompui::LauncherMenu* menu) {
     }
     slim(options->add_settings_option());
     slim(options->add_option("Add to Steam", on_add_to_steam));
+    slim(options->add_option("About", show_about));
     slim(options->add_exit_option());
 }
 
@@ -720,6 +777,7 @@ int main(int argc, char** argv) {
     recompui::config::create_mods_tab();
     btga::netplay::create_menu_tab();
     recompui::config::finalize();
+    btga::netplay::chat_update_profiles(recomp::get_config_path());
     btga::init_mouse_stick();
     // Settings and the ROM from the command line, after the saved ones load.
     btga::cli::apply_after_config(supported_games[0].game_id);

@@ -3,14 +3,15 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 
 #include "ultramodern/renderer_context.hpp"
 
 // Netplay (src/netplay/). Everything outside that folder reaches it only
-// through this header; a build without it (BTGA_NETPLAY off in CMake, e.g.
-// Android) gets these empty versions instead.
+// through this header; a build without it (BTGA_NETPLAY off in CMake) gets
+// these empty versions instead.
 namespace btga::netplay {
 #ifdef BTGA_NETPLAY
     // Before the game starts, after the settings are loaded
@@ -26,6 +27,14 @@ namespace btga::netplay {
     // The Chat control's description and default key, before the controls
     // are loaded (src/main/main.cpp).
     void set_control_defaults();
+    // Once the controls are loaded: on Android, saved profiles with no Chat
+    // binding get the default, once (src/netplay/chat.cpp).
+    void chat_update_profiles(const std::filesystem::path& config_dir);
+    // The CHAT button on a phone's screen (src/android/touch_controls.cpp;
+    // any thread): 0 no chat here now, 1 it can open, 2 it's open. And its
+    // tap: opens the line, with the on-screen keyboard.
+    int chat_button_state();
+    void chat_open_by_button();
     // The launcher has a Netplay entry: it opens the Netplay screen for the
     // game `game_id`. launcher_update each launcher frame.
     constexpr bool kLauncherEntry = true;
@@ -64,6 +73,9 @@ namespace btga::netplay {
     inline void quitting() {}
     inline void command_line(int, char**) {}
     inline void set_control_defaults() {}
+    inline void chat_update_profiles(const std::filesystem::path&) {}
+    inline int chat_button_state() { return 0; }
+    inline void chat_open_by_button() {}
     constexpr bool kLauncherEntry = false;
     inline void open_screen(const std::u8string&) {}
     inline void launcher_update(const std::u8string&) {}

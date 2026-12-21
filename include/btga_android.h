@@ -21,11 +21,13 @@ namespace btga::android {
     // and replaces the stick while theirs is off centre.
     void add_touch_input(uint16_t* buttons, float* x, float* y);
 
-    // The touch controls' settings from the General tab (src/main/game_config.cpp): D-pad rather
+    // The touch controls' settings from the Touch Controls tab (src/main/game_config.cpp): D-pad rather
     // than joystick, size in percent (90-180), opacity in percent (30-100).
     void set_touch_dpad(bool dpad);
     void set_touch_size(double percent);
     void set_touch_opacity(double percent);
+    // The Touch Controls tab's Chat Button: whether netplay's CHAT button shows.
+    void set_touch_chat_button(bool shown);
 
     // Builds the launcher menu: recompui's default one plus Change ROM
     // (src/android/android_launcher.cpp). Call before recomp::start().

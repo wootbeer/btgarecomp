@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 229)
+## Overview (as of round 232)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,53 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-11, round 232: DS4Windows no longer closes the game on launch
+
+From PaxDino (the Rage Wars port's issue 7, fixed there in trwrecomp
+27bdae5): on Windows, with DS4Windows running and HidHide not hiding the
+real controller, the game closed on launch. SDL saw the PS4/PS5 controller
+twice plus DS4Windows' virtual Xbox 360 controller, and SDL's HIDAPI
+PlayStation driver opening a controller DS4Windows already holds crashed.
+The reporter confirmed SDL_JOYSTICK_HIDAPI_PS4=0 and SDL_JOYSTICK_HIDAPI_PS5=0
+fixed it. This port starts SDL the same way (same hints, SDL_Init in
+create_gfx), so it had the same problem.
+
+Fix, ported as is (`avoid_ds4windows_conflict` in `src/main/main.cpp`):
+on Windows, just before SDL starts, a process snapshot
+(CreateToolhelp32Snapshot) looks for DS4Windows.exe; if it's running, the
+PS4 and PS5 HIDAPI hints are set to 0 and that's logged. SDL then sees
+PlayStation controllers through Windows' generic path, and the DS4Windows
+Xbox controller is the one to play with anyway. Players without DS4Windows
+keep the PlayStation driver (rumble, light bar). The environment variables
+still override the hints.
+
+Not needed here: trwrecomp 798ea5a (stdout and stderr reopened onto one
+log file overwriting each other). This port only reopens them onto the
+console window (`--help`, `--list-settings`), never onto a file.
+
+Compile-checked on Linux (the Windows part is the same code as
+trwrecomp's); not tested with DS4Windows.
+
+## 2026-12-10, round 231: About
+
+Owner: a simple About page with the credits, and "by wootbeer" with a link
+to their GitHub.
+
+The launcher's menu has About above Exit (`show_about` in
+`src/main/main.cpp`): a prompt with the name and version, "by wootbeer", a
+line that it's an unofficial port, the main projects it's built with
+(N64Recomp and N64ModernRuntime, RT64, RecompFrontend, lsfg-vk and DXVK's
+shader compiler for Lossless Scaling frame generation, and the libraries
+and fonts whose notices ship) and a pointer to the release's `licenses`
+folder, which has every notice (`tools/package-windows.ps1`,
+`package-linux.sh`). Its "wootbeer on GitHub" button opens
+github.com/wootbeer (SDL_OpenURL, as Add to Steam opens Steam); Close
+closes it. Six entries still leave the menu clear of the title (round 143's
+concern): it grows upward by one entry's height.
+
+Compile-checked only: this cloud container has no ROM, so no game build to
+run it in.
 
 ## 2026-11-22, round 230 (Android branch): 0.1.13 on Android
 

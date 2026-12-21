@@ -137,6 +137,17 @@ void btga::config::add_touch_options(recomp::config::Config& touch) {
     touch.add_option_change_callback("touch_opacity", [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
         btga::android::set_touch_opacity(std::get<double>(value));
     });
+
+    touch.add_bool_option(
+        "touch_chat_button",
+        "Chat Button",
+        "The <b>CHAT</b> button at the top of the screen in netplay, which opens the chat with the "
+        "on-screen keyboard. A controller's Chat button (Controls tab) opens the chat either way.",
+        true
+    );
+    touch.add_option_change_callback("touch_chat_button", [](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+        btga::android::set_touch_chat_button(std::get<bool>(value));
+    });
 }
 #endif
 
