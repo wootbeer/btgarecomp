@@ -2,9 +2,14 @@
 #define __BTGA_CONFIG_H__
 
 #include <cstdint>
+#include <memory>
 
 #include "librecomp/config.hpp"
 #include "recomp.h"
+
+namespace ultramodern::renderer {
+    class RendererContext;
+}
 
 // Game-specific options, shown on the General and Graphics tabs
 // (src/main/game_config.cpp).
@@ -80,6 +85,11 @@ namespace btga {
     void set_steady_scenery(bool on);
     bool steady_scenery_setting();
     bool steady_scenery();
+    // Sky (src/game/sky.cpp): 0 Original, 1 Simple. Off in netplay whatever it's set to.
+    void set_sky_mode(int mode);
+    // Puts the sky in the frames on their way to the renderer.
+    std::unique_ptr<ultramodern::renderer::RendererContext> wrap_sky_renderer(
+        uint8_t* rdram, std::unique_ptr<ultramodern::renderer::RendererContext> inner);
 
     // Sound tab: Sound Effects Reverb (src/game/sfx_reverb.cpp), amount 0-100.
     void set_sfx_reverb(bool on, double percent);

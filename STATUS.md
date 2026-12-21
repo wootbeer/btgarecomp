@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 233)
+## Overview (as of round 234)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,51 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-21, round 234: Sky (Graphics tab): Original or Simple
+
+Issue #9 asked for skyboxes. The game has none: it clears the screen to the
+level's sky colour (func_8007A250's G_SETFILLCOLOR / G_FILLRECT) and draws
+the 3D over it. The plan is a Graphics-tab **Sky** setting: **Original**
+(the default, the game's flat colour), **Simple** (a gradient made in code,
+this round) and later **Custom Image** (the player's own picture, through
+RT64's texture replacement). PC only (the option isn't registered on
+Android) and off in netplay whatever it's set to, so every player sees the
+game's own sky.
+
+**Simple** (`src/game/sky.cpp`) is a renderer wrapper like own_view's,
+outside the netplay one (main.cpp: `wrap_sky_renderer(rdram,
+netplay::wrap_renderer(...))`). Before RT64 reads a frame, while the play
+state (0x802195C8) is 3, 5 or 7:
+
+- The frame's commands are walked. The horizon colour is the frame's first
+  G_SETFOGCOLOR, else the frame clear's fill colour (RGBA5551).
+- Each view's first perspective projection load (G_MTX, projection, load;
+  w column not zero) is replaced by a call to a list of ours at 0x80D00000
+  (free: the display lists end at 0x80CC0000, the runtime's dummy
+  framebuffer starts at 0x80E00000). A frame that calls viewport lists only
+  gets a sky under one of them, and a command the renderer meets more than
+  once is left alone (a second dome would cover what was drawn before it).
+- Our list: the same projection load, then pushes RT64's geometry mode,
+  other mode and combiner; shade only, no depth test or write, no fog or
+  culling; a modelview of the camera position and a scale; a dome of 9
+  rings by 16 segments (two rings to a vertex load, 32 vertices), then pops
+  it all. Everything the game draws afterwards covers it.
+- The camera position comes from the view-and-projection matrix (where clip
+  x, y and w are 0), and the far plane's distance along the view from where
+  z/w reaches 1; the dome's radius is half of that.
+- Colours: the horizon colour at and below the horizon, rising to
+  (r 0.82, g 0.87, b 0.95 + 5% towards white) overhead along sin^0.7 of the
+  elevation. For 128,144,160 that's 105,125,157 at the top: barely
+  noticeable, as asked.
+- The replaced command is put back once RT64 has read the list.
+
+Checked here with a standalone test (the camera and far plane of a known
+guPerspective / look-at matrix come back to within a unit and 0.3%; the
+dome's visible vertices are at NDC z 0.993, inside the depth range; an
+orthographic projection is refused; the command is restored). Not run in
+the game: there's no ROM here. `BTGA_SKY_LOG=1` logs the first 30 frames'
+findings (views, colour, camera, far plane).
 
 ## 2026-12-21, round 233 (Android branch): netplay on Android, with PCs
 
