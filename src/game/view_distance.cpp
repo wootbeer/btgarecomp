@@ -39,8 +39,35 @@
 //
 // The "Maximum Visibility" GameShark code doesn't do this: it patches the
 // RSP graphics microcode at 0x800F9522, which RT64 doesn't run.
+//
+// Depth precision (round 236, GitHub issue 7): with the farther draw
+// distances, faces of distant buildings can show through others a few units
+// in front of them, changing as the camera moves (the likeliest cause of the
+// issue's buildings flickering at a distance). The game's projections have near 16: a surface's depth (z/w) is
+// about 1 - 2*near/distance, so two surfaces d units apart at distance D
+// differ by about 2*near*d/D^2, while RT64 holds clip z and w as 32-bit
+// floats (about 6e-8 of their size), and so does its depth buffer: at 20,000
+// units surfaces a unit or two apart can no longer be told apart (about 3 at
+// 30,000, 6 at 40,000), and as the camera moves, the rounding picks one or
+// the other. On the N64 nothing was drawn that far. The near plane is the
+// lever (precision grows with it), so with Draw Distance above Original the
+// scene's perspective projections (guPerspectiveF with the draw distance as
+// its far plane, past 5000) get near * sqrt(far / 5000), at most 3 times the
+// game's: with the game's 16 and a one-player level's 3400, about 23 at Far
+// (10,200), 32 at Very Far (20,400) and 48 at Map Edge (45,000). Geometry
+// closer to the camera than that is cut (16 on the N64).
+// The fog (which the N64 computes from z/w) is re-fitted so it stays at the
+// same distances: 1 - z/w scales by the same factor k at every distance, so
+// the fog's multiplier is divided by k and its offset moved to match.
+// BTGA_NEAR_PLANE=<n> (testing; not in netplay) sets the near plane instead,
+// at any draw distance.
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #include "recomp.h"
 
@@ -52,10 +79,28 @@ namespace {
     std::atomic<int> distance_level{ 0 };
 
     constexpr int32_t kMaxDrawDistance = 45000;
+    constexpr uint32_t kDrawDistance = 0x8023A060;
 
     // The draw distance the game would have without the option (game thread
     // only), 0 before the first scene.
     int32_t game_distance = 0;
+
+    // How much the last changed projection scaled 1 - z/w (game thread
+    // only): 1 when none was changed.
+    double depth_scale = 1.0;
+
+    float float_at(uint8_t* rdram, gpr address) {
+        const uint32_t bits = (uint32_t)MEM_W(0, address);
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+
+    void set_float_at(uint8_t* rdram, gpr address, float value) {
+        uint32_t bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+        MEM_W(0, address) = (int32_t)bits;
+    }
 }
 
 void btga::set_fog_enabled(bool enabled) {
@@ -78,6 +123,61 @@ int btga::draw_distance_setting() {
 extern "C" void btga_fog_word(uint8_t* rdram, recomp_context* ctx) {
     if (!fog_enabled.load()) {
         ctx->r3 = 0; // gSPFogFactor(0, 0)
+        return;
+    }
+    // Fog alpha = multiplier * z/w + offset. With 1 - z/w scaled by k, the
+    // same distances get multiplier / k, offset + multiplier * (1 - 1/k).
+    if (depth_scale != 1.0) {
+        const uint32_t word = (uint32_t)ctx->r3;
+        const double multiplier = (int16_t)(word >> 16);
+        const double offset = (int16_t)(word & 0xFFFF);
+        const long new_multiplier = std::lround(multiplier / depth_scale);
+        const long new_offset = std::lround(offset + multiplier * (1.0 - 1.0 / depth_scale));
+        if (new_multiplier >= -32768 && new_multiplier <= 32767 && new_offset >= -32768 && new_offset <= 32767) {
+            ctx->r3 = (gpr)(int32_t)(((uint32_t)(uint16_t)new_multiplier << 16) | (uint16_t)new_offset);
+        }
+    }
+}
+
+// guPerspectiveF's entry (0x80109090): (mf, perspNorm, fovy, aspect) in
+// $a0-$a3, then near, far and scale on the caller's stack at 0x10, 0x14 and
+// 0x18. See "Depth precision" above.
+extern "C" void btga_perspective_near(uint8_t* rdram, recomp_context* ctx) {
+    const gpr sp = ctx->r29;
+    const float near_plane = float_at(rdram, sp + 0x10);
+    const float far_plane = float_at(rdram, sp + 0x14);
+    // The scene's own views: their far plane is the draw distance (gameplay,
+    // func_800A72C0 / func_800A7664; camera scripts, func_800D25E0).
+    const int32_t draw_distance = (int32_t)MEM_W(0, (gpr)(int32_t)kDrawDistance);
+    if (!(near_plane > 0.0f && near_plane <= 64.0f) || !(far_plane > near_plane)) {
+        return;
+    }
+    if (std::fabs(far_plane - (float)draw_distance) > 1.0f) {
+        depth_scale = 1.0; // e.g. the intro's camera (far 32767, draw distance 0)
+        return;
+    }
+    static const char* forced = std::getenv("BTGA_NEAR_PLANE");
+    double new_near = near_plane;
+    if (forced != nullptr && std::atof(forced) > 0.0 && !btga::netplay::deterministic()) {
+        new_near = std::atof(forced);
+    }
+    else if (btga::draw_distance_level() > 0 && far_plane > 5000.0f) {
+        new_near = near_plane * std::min(std::sqrt(far_plane / 5000.0), 3.0);
+    }
+    if (!(new_near < far_plane * 0.5)) {
+        new_near = near_plane;
+    }
+    new_near = (float)new_near; // as guPerspectiveF will get it
+    // 1 - z/w = 2 * near * (far - distance) / ((far - near) * distance).
+    depth_scale = new_near * (far_plane - near_plane) / (near_plane * (far_plane - new_near));
+    if (new_near != near_plane) {
+        set_float_at(rdram, sp + 0x10, (float)new_near);
+    }
+    static float logged_near = 0.0f, logged_far = 0.0f;
+    if (logged_near != (float)new_near || logged_far != far_plane) {
+        logged_near = (float)new_near;
+        logged_far = far_plane;
+        std::fprintf(stderr, "[Depth] near %.1f (game's %.1f), far %.0f, fog scale %.3f\n", new_near, near_plane, far_plane, depth_scale);
     }
 }
 

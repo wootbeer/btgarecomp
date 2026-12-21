@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 235)
+## Overview (as of round 236)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,79 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-21, round 236: depth precision at the farther draw distances (issue 7)
+
+**Request:** fix the building flicker (GitHub issue 7) from what's already
+known; no new testing for now. No ROM in this container, so nothing here ran
+in the game.
+
+**What the data points to.** The issue's reporter sees it only with an
+extended Draw Distance, and "at a distance" (the Slave Fortress building
+disappearing and reappearing, with Steady Distant Scenery on). The owner's
+clips (rounds 223-224): a building's dark side face showing for a few frames,
+only while moving, not changed by Steady Distant Scenery, frame rate or
+anti-aliasing. Rounds 217-221 found and held the game's own one-frame culls;
+what's left behaves like depth precision: fine standing still, changing
+with every camera move, the same at any frame rate.
+
+**Why.** The game's projections have near 16 (the cutscene camera's is
+logged in round 108; the gameplay one is presumably the same). RT64 holds
+clip z and w as 32-bit floats and its depth buffer is D32_FLOAT, so in
+both the depth difference between two surfaces d apart at distance D is
+about 16 * d / D^2 against a float step of 6e-8 near 1. The smallest
+separation it can tell apart (depth buffer alone):
+
+| Distance | near 16 | Far's 23 | Very Far's 32 | Map Edge's 48 |
+|---|---|---|---|---|
+| 5,000 | 0.09 | 0.07 | 0.05 | 0.03 |
+| 10,000 | 0.37 | 0.26 | 0.18 | 0.12 |
+| 20,000 | 1.5 | | 0.74 | 0.50 |
+| 30,000 | 3.4 | | | 1.1 |
+| 40,000 | 6.0 | | | 2.0 |
+
+A simulation of the vertex maths (world positions up to 20,000 away, the
+combined view-projection in float32, as RT64's RSPProcessCS does) put
+surfaces 2 units apart in the wrong order 3% of the time at 20,000 with
+near 16 (0.1% with 32), 37-42% at 30,000 (1-7% with 39-48), 63% at 40,000
+(16% with 48). On the N64 nothing was drawn past 5,000. A different
+computation order in RT64 only helps by a constant: the depth is in the
+small difference between clip z and w, which float32 rounds whatever order
+they're computed in. The near plane is the one lever that scales.
+
+**Change** (`src/game/view_distance.cpp`, hook at `guPerspectiveF`'s entry,
+0x80109090): with Draw Distance above Original, a projection whose far plane
+is the draw distance (`0x8023A060`; gameplay and the camera scripts) and past
+5,000 gets near x sqrt(far / 5000), at most x3: 23 at Far, 32 at Very Far, 48
+at Map Edge for a one-player level. The fog word (`btga_fog_word`) is
+re-fitted to the same distances: 1 - z/w scales by the same k at every
+distance, so the multiplier becomes m / k and the offset o + m(1 - 1/k)
+(checked numerically: within 0.01/255 of the original fog at every
+distance). Original Draw Distance is unchanged, and so are the intro and
+credits (far 32767, draw distance 0). In netplay the draw distance is the
+host's, so every PC builds the same matrix (it's in game memory).
+
+`BTGA_NEAR_PLANE=<n>` (testing, not in netplay) sets the near plane of those
+projections at any Draw Distance, for A/B: 16 is the game's own, 64 a
+stronger setting. The console prints `[Depth] near ... far ... fog scale
+...` whenever it changes.
+
+**Costs:** geometry nearer the camera than the new near plane is cut (16
+on the N64). The gameplay camera is behind the tank; things it passes very
+close to (a wall when backing into it) cut a little sooner. Not a concern
+at Original. Draws with a fixed primitive depth (none known in gameplay)
+would sort slightly differently against the scene.
+
+**Checked here:** builds; a standalone test of the hooks (Original 16 /
+64009D00 unchanged; Far 22.85 / 45F8BB08; Very Far 32.32 / 3178CF88; Map
+Edge 48 / 214FDFB1; the intro's projection left alone; the override).
+The sky's eye and far plane (`find_eye`) are solved from the matrix, so
+they follow.
+
+**Owner's test:** Very Far or Map Edge, driving where buildings flickered
+(Parliament, Slave Fortress); and look for anything cut close to the camera.
+If it's better but not gone, try `BTGA_NEAR_PLANE=64`; if Original Draw
+Distance still flickers, it's something else (this changes nothing there).
 
 ## 2026-12-21, round 235: Sky: Custom Image (the player's own picture)
 
