@@ -105,13 +105,11 @@ btga_apply_lib_patches(RecompFrontend)
 
 # Netplay (src/netplay/, include/btga_netplay.h): online play in lockstep, which needs the
 # runtime's deterministic mode (lib-patches/N64ModernRuntime/, off unless netplay or its sync
-# test turns it on). Kept to its own folder so a build without it (Android) just sets this off.
-# Off by default on Android: its web requests go through curl, which Android doesn't have.
-if (ANDROID)
-    option(BTGA_NETPLAY "Build netplay (online play)." OFF)
-else()
-    option(BTGA_NETPLAY "Build netplay (online play)." ON)
-endif()
+# test turns it on). Kept to its own folder so a build can set this off. On Android too: phones
+# play with PCs (cmake/NetplayBuildId.cmake gives both the same build ID), with the web requests
+# through Java (src/netplay/http_get.cpp) and the float-to-int conversions made x86's
+# (lib-patches/N64Recomp/0001).
+option(BTGA_NETPLAY "Build netplay (online play)." ON)
 if (BTGA_NETPLAY)
     btga_apply_lib_patches(N64ModernRuntime)
 endif()

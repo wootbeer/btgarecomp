@@ -70,6 +70,45 @@ original 2026-09-18 plan and are long out of date.
 
 # Log
 
+## 2026-12-21, round 233 (Android branch): netplay on Android, with PCs
+
+The Android side of round 233 (main's entry below has the shared part: the
+build ID, the stick, the chat). Main's work merged in first (rounds
+231-233); `src/` and `include/` are now the same on both branches apart
+from `src/android/`, and both give the same netplay build ID
+(`e611da3f7a13` at this point: `git ls-tree` over the files
+`cmake/NetplayBuildId.cmake` lists, hashed).
+
+- `BTGA_NETPLAY` is on for Android too (the runtime's patches, deterministic
+  mode included, now apply there).
+- The launcher (`src/android/android_launcher.cpp`) has Netplay under Start
+  Game, and its update callback runs netplay's (the update check's line, a
+  `BTGA_NETPLAY` session).
+- `BattleTanxActivity.httpGet` for `src/netplay/http_get.cpp`; the
+  INTERNET permission in the manifest.
+- CHAT: drawn and handled by `TouchControlsView` (in its own surface, like
+  the controls: a view over SDL's surface left a black strip before), left
+  of MENU at the top, or under MENU if it would run into L. Shown while the
+  chat can open (`nativeChatButton`: the Touch Controls tab's Chat Button
+  and `btga::netplay::chat_button_state`), with a gamepad in use too. A tap
+  opens the chat with the keyboard; while the chat is open it brings the
+  keyboard back if it was put away. Its finger is kept from descore's moves
+  (a drag would slide onto START).
+- The keyboard doesn't resize the game (`adjustNothing`); the window takes
+  no space for the system bars or the keyboard, and the bars are hidden
+  again once the keyboard closes (trwrecomp 30e99c9). No green focus box
+  after controller input (trwrecomp 0f7da86). On focus loss the touch
+  controls and every held key and gamepad button are let go (trwrecomp
+  59f8e46): a held button would otherwise stay down, for every player.
+- RecompFrontend 0023 (trwrecomp's 0029): the Netplay screen's text boxes
+  turn SDL's text input on while focused, so the keyboard shows.
+- `android/README.md`: a Netplay section.
+
+Compile-checked with NDK 28.2 for arm64 (src/netplay, the touch controls,
+the launcher, main.cpp, the patched ultramodern and the text box; the Java
+with javac against API 35). No APK here: no ROM in this container for the
+recompiled sources. Not tried on a phone yet.
+
 ## 2026-12-21, round 233: netplay on Android, with PCs
 
 Owner: cross-platform netplay between Android and PC works in the Rage Wars

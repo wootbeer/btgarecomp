@@ -1,9 +1,10 @@
 // The Android launcher: recompui's default launcher menu (ui_launcher.cpp's
-// default_launcher_init_callback and add_default_options), plus Change ROM under Start Game once a
-// ROM is stored -- on desktop picking another ROM file is just a file away, on Android the stored ROM
+// default_launcher_init_callback and add_default_options), plus Netplay (as on PC: phones play
+// with PCs, round 233) and Change ROM under Start Game once a ROM is stored -- on desktop picking another ROM file is just a file away, on Android the stored ROM
 // is only reachable through the app. Change ROM opens the system document picker (nfd_android.cpp)
 // and validates and stores the choice exactly as Load ROM does (GameOptionsMenu::select_rom).
 #include "btga_android.h"
+#include "btga_netplay.h"
 
 #include <filesystem>
 #include <system_error>
@@ -66,6 +67,9 @@ void btga::android::register_launcher() {
         recompui::update_game_mod_id(game.mod_game_id);
 
         options->add_start_game_or_load_rom_option();
+        if (btga::netplay::kLauncherEntry) {
+            options->add_option("Netplay", [game_id = game.game_id]() { btga::netplay::open_screen(game_id); });
+        }
         if (recomp::is_rom_valid(game.game_id)) {
             options->add_option("Change ROM", [game_id = game.game_id]() { change_rom(game_id); });
         }
@@ -73,5 +77,9 @@ void btga::android::register_launcher() {
         options->add_settings_option();
         options->add_mods_option();
         options->add_exit_option();
+    });
+    // Netplay's screen (the update check's line, a session begun by BTGA_NETPLAY).
+    recompui::register_launcher_update_callback([](recompui::LauncherMenu*) {
+        btga::netplay::launcher_update(supported_games[0].game_id);
     });
 }

@@ -41,6 +41,29 @@ On first launch the app asks for the ROM (system file picker; .z64, .v64 or .n64
 validated like on desktop and copied into the app's private storage, which is excluded
 from backups and device transfers.
 
+## Netplay
+
+Netplay works as on PC (the launcher's **Netplay**), with PCs and other phones. Everyone needs
+the same release: the build ID that netplay checks is a hash of the game's files
+(`cmake/NetplayBuildId.cmake`), the same for the PC build and the APK made from one release, as
+long as `src/` and `include/` (apart from `src/android/`) are the same on both branches.
+
+The game runs the same on a phone as on a PC:
+- the recompiled code's float-to-int conversions give what x86 gives
+  (`lib-patches/N64Recomp/0001`),
+- the stick is converted without sin, cos or atan2 (`lib-patches/N64ModernRuntime/0005`),
+- nothing is fused into FMAs (`-ffp-contract=off`, `cmake/Android.cmake`),
+- the intro's flash fix (`src/game/widescreen.cpp`) stays out of netplay, since it writes into
+  the game's display list.
+
+Join codes, public games and the update check go through `BattleTanxActivity.httpGet` (Android
+has no curl). Touch drives this phone's player. **CHAT** at the top, left of MENU (drawn by
+`TouchControlsView`), opens the chat with the on-screen keyboard while the chat can open, with a
+gamepad in use too; Settings > Touch Controls > Chat Button hides it. A controller's left stick
+click opens it as well (the Chat binding, Controls tab). Enter sends; Back clears, then closes.
+The Netplay screen's text boxes show the keyboard when focused (`lib-patches/RecompFrontend/0023`).
+Leave Game closes the app (it can't start itself again as the PC build does).
+
 ## Layout
 
 - `app/src/main/java/org/libsdl/app/`: SDL's Java sources, unmodified, from SDL 2.32.10

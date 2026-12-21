@@ -7,9 +7,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetManager;
 import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Insets;
 import android.hardware.input.InputManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.util.Log;
 import android.view.InputDevice;
@@ -17,8 +22,10 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLControllerManager;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -28,6 +35,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 /**
@@ -44,6 +52,13 @@ public class BattleTanxActivity extends SDLActivity implements InputManager.Inpu
 
     /** The game runs once per process; its logs are rotated once, at its start. */
     private static boolean runStarted;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    /** Whether the on-screen keyboard (netplay's chat) was up at the last insets. */
+    private boolean keyboardWasShown;
+    private final Runnable rehideBars = this::hideSystemBars;
+    /** Keys and gamepad buttons down now, as (device << 32 | key code): let go of on focus loss. */
+    private final HashSet<Long> keysHeld = new HashSet<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -67,6 +82,9 @@ public class BattleTanxActivity extends SDLActivity implements InputManager.Inpu
                 inputManager.registerInputDeviceListener(this, null);
             }
             touchControls.setGamepadInUse(anyGamepadConnected());
+
+            keepGameFullScreen();
+            noFocusHighlight();
         }
 
         if (lastRunCrashed && !mBrokenLibraries) {
@@ -112,6 +130,64 @@ public class BattleTanxActivity extends SDLActivity implements InputManager.Inpu
         super.onPause();
     }
 
+    /**
+     * The on-screen keyboard (netplay's chat) brings the navigation bar with it. Left alone, the
+     * window lays the game out above the bar while it shows, and keeps a black band where the bar
+     * was after the keyboard closes. So the bars and the keyboard never take space from the game
+     * (the chat box moves up above the keyboard while typing), and the bars are hidden again once
+     * the keyboard closes, however it was closed. From the Rage Wars port's.
+     */
+    private void keepGameFullScreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(false);
+        }
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        View decor = getWindow().getDecorView();
+        decor.setOnApplyWindowInsetsListener((v, insets) -> {
+            boolean keyboard;
+            WindowInsets kept;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                keyboard = insets.isVisible(WindowInsets.Type.ime());
+                kept = new WindowInsets.Builder(insets)
+                        .setInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime(), Insets.NONE)
+                        .build();
+            } else {
+                keyboard = mScreenKeyboardShown;
+                kept = insets.replaceSystemWindowInsets(0, 0, 0, 0);
+            }
+            if (keyboardWasShown && !keyboard) {
+                handler.removeCallbacks(rehideBars);
+                handler.postDelayed(rehideBars, 150);
+                handler.postDelayed(rehideBars, 600);
+                handler.postDelayed(rehideBars, 1200);
+            }
+            keyboardWasShown = keyboard;
+            return v.onApplyWindowInsets(kept);
+        });
+    }
+
+    /**
+     * Android 8+ draws a thin coloured box around whichever view has focus when the last input was a
+     * key or a controller: SDL's game surface, or its hidden text field after the keyboard closes.
+     * Nothing here is picked by focus (the game reads the controller itself), so the box is off on
+     * every view, including views that get focus later (SDL makes its text field when the keyboard
+     * first opens).
+     */
+    private void noFocusHighlight() {
+        View decor = getWindow().getDecorView();
+        decor.setDefaultFocusHighlightEnabled(false);
+        mLayout.setDefaultFocusHighlightEnabled(false);
+        for (int i = 0; i < mLayout.getChildCount(); i++) {
+            mLayout.getChildAt(i).setDefaultFocusHighlightEnabled(false);
+        }
+        decor.getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
+            if (newFocus != null) {
+                newFocus.setDefaultFocusHighlightEnabled(false);
+            }
+        });
+    }
+
     // SDL hides the system bars once, when the game's window goes fullscreen (mFullscreenModeActive).
     // Hide them again whenever the window gets focus back, and on the overlay too: the window takes
     // the system UI flags of all its views together.
@@ -120,7 +196,37 @@ public class BattleTanxActivity extends SDLActivity implements InputManager.Inpu
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             hideSystemBars();
+        } else {
+            releaseHeldInput();
         }
+    }
+
+    /**
+     * The window lost focus (the notification shade, a system dialog, another app): the releases of
+     * whatever is held now go to that window instead, so without this a button or key held at that
+     * moment stays down in the game (driving, firing; in netplay for everyone) until it's pressed
+     * again. Lets go of the touch controls and every key and gamepad button down, as SDL would have
+     * had them released.
+     */
+    private void releaseHeldInput() {
+        if (mBrokenLibraries) {
+            return;
+        }
+        if (touchControls != null) {
+            touchControls.releaseForFocusLoss();
+        }
+        for (long key : keysHeld) {
+            int device = (int) (key >> 32);
+            int keyCode = (int) key;
+            if (SDLControllerManager.isDeviceSDLJoystick(device) && SDLControllerManager.onNativePadUp(device, keyCode) == 0) {
+                continue;
+            }
+            onNativeKeyUp(keyCode);
+        }
+        if (!keysHeld.isEmpty()) {
+            Log.i(TAG, "Focus lost: let go of " + keysHeld.size() + " held key(s) and button(s)");
+        }
+        keysHeld.clear();
     }
 
     // SDL hides the bars again 2 s after they show; do it straight away.
@@ -176,6 +282,12 @@ public class BattleTanxActivity extends SDLActivity implements InputManager.Inpu
         }
         if (touchControls != null && isGamepadEvent(event.getSource()) && event.getAction() == KeyEvent.ACTION_DOWN) {
             touchControls.setGamepadInUse(true);
+        }
+        long key = ((long) event.getDeviceId() << 32) | (event.getKeyCode() & 0xFFFFFFFFL);
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            keysHeld.add(key);
+        } else if (event.getAction() == KeyEvent.ACTION_UP) {
+            keysHeld.remove(key);
         }
         return super.dispatchKeyEvent(event);
     }
@@ -270,6 +382,49 @@ public class BattleTanxActivity extends SDLActivity implements InputManager.Inpu
     }
 
     private static native void nativeFilesPicked(String[] paths);
+
+    /**
+     * For src/netplay/http_get.cpp (netplay's join codes, public games and update check; Android has
+     * no curl): a GET of an http or https URL, on the caller's thread (the game's, never the UI's).
+     * No redirects. The body (at most 64 KB), a line break and the status code, or null if it
+     * couldn't be fetched.
+     */
+    public static String httpGet(String url, int timeoutSeconds) {
+        java.net.HttpURLConnection connection = null;
+        try {
+            java.net.URL target = new java.net.URL(url);
+            String protocol = target.getProtocol();
+            if (!protocol.equals("https") && !protocol.equals("http")) {
+                return null;
+            }
+            connection = (java.net.HttpURLConnection) target.openConnection();
+            int timeout = Math.max(1, timeoutSeconds) * 1000;
+            connection.setConnectTimeout(timeout);
+            connection.setReadTimeout(timeout);
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            int status = connection.getResponseCode();
+            InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+            if (in != null) {
+                try (InputStream stream = in) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = stream.read(buf)) > 0 && body.size() < 65536) {
+                        body.write(buf, 0, Math.min(n, 65536 - body.size()));
+                    }
+                }
+            }
+            return new String(body.toByteArray(), StandardCharsets.UTF_8) + "\n" + status;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "HTTP GET failed: " + e.getClass().getSimpleName());
+            return null;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
 
     // Controls start hidden when a gamepad is connected (a handheld's built-in one included) and go when
     // one connects; a touch brings them back.

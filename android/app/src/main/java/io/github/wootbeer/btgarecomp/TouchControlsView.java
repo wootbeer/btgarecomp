@@ -6,8 +6,10 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
+import android.graphics.RectF;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -25,6 +27,10 @@ import android.view.SurfaceView;
  * A SurfaceView of its own, layered just above the game's (setZOrderMediaOverlay), rather than a plain
  * view: a drawing view over SDL's SurfaceView makes the window composite over the whole game, and its
  * navigation bar backdrop then showed as a black strip across the bottom.
+ *
+ * Netplay's CHAT button is drawn and handled here too, for the same reason: left of MENU at the top,
+ * while the chat can open (the game says where, src/android/touch_controls.cpp), with a gamepad in
+ * use as well. A tap opens the chat line with the on-screen keyboard.
  */
 public class TouchControlsView extends SurfaceView implements SurfaceHolder.Callback {
     private static final int FLOATS_PER_SHAPE = 7;
@@ -50,6 +56,16 @@ public class TouchControlsView extends SurfaceView implements SurfaceHolder.Call
     private boolean laidOut;
     private boolean surfaceReady;
 
+    private final Paint chatFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint chatRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint chatText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float[] chatPlace = new float[4];
+    private final RectF chatRect = new RectF();
+    /** The CHAT button: 0 hidden, 1 the chat can open, 2 it's open. */
+    private int chatState;
+    /** The pointer pressing CHAT, or -1. */
+    private int chatPointer = -1;
+
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
@@ -59,8 +75,18 @@ public class TouchControlsView extends SurfaceView implements SurfaceHolder.Call
             if ((state & 2) != 0) {
                 relayout();
             }
+            boolean changed = false;
             if (nowActive != active) {
                 active = nowActive;
+                changed = true;
+            }
+            int nowChat = nativeChatButton(chatPlace);
+            if (nowChat != chatState) {
+                chatState = nowChat;
+                chatPointer = -1;
+                changed = true;
+            }
+            if (changed) {
                 redraw();
             }
             handler.postDelayed(this, POLL_MS);
@@ -75,6 +101,11 @@ public class TouchControlsView extends SurfaceView implements SurfaceHolder.Call
         fill.setStyle(Paint.Style.FILL);
         label.setTextAlign(Paint.Align.CENTER);
         label.setFakeBoldText(true);
+        chatFill.setStyle(Paint.Style.FILL);
+        chatRing.setStyle(Paint.Style.STROKE);
+        chatRing.setStrokeWidth(Math.max(1.5f, 2.0f * getResources().getDisplayMetrics().density));
+        chatText.setTextAlign(Paint.Align.CENTER);
+        chatText.setFakeBoldText(true);
     }
 
     void setMenuListener(MenuListener listener) {
@@ -156,6 +187,9 @@ public class TouchControlsView extends SurfaceView implements SurfaceHolder.Call
             if (active && laidOut) {
                 drawControls(canvas);
             }
+            if (chatState != 0 && laidOut) {
+                drawChatButton(canvas);
+            }
         } finally {
             getHolder().unlockCanvasAndPost(canvas);
         }
@@ -187,9 +221,81 @@ public class TouchControlsView extends SurfaceView implements SurfaceHolder.Call
         }
     }
 
+    private void drawChatButton(Canvas canvas) {
+        chatRect.set(chatPlace[0], chatPlace[1], chatPlace[0] + chatPlace[2], chatPlace[1] + chatPlace[3]);
+        float radius = chatRect.height() * 0.5f;
+        chatFill.setARGB(chatPointer != -1 ? 170 : 100, 0, 0, 0);
+        chatRing.setARGB(200, 255, 255, 255);
+        chatText.setARGB(230, 255, 255, 255);
+        chatText.setTextSize(chatRect.height() * 0.45f);
+        canvas.drawRoundRect(chatRect, radius, radius, chatFill);
+        canvas.drawRoundRect(chatRect, radius, radius, chatRing);
+        canvas.drawText("CHAT", chatRect.centerX(),
+                chatRect.centerY() - (chatText.descent() + chatText.ascent()) * 0.5f, chatText);
+    }
+
+    /** Whether (x, y) is on the CHAT button, with a little room around it. */
+    private boolean onChatButton(float x, float y) {
+        if (chatState == 0 || !laidOut) {
+            return false;
+        }
+        float slop = 8.0f * getResources().getDisplayMetrics().density;
+        return x >= chatPlace[0] - slop && x <= chatPlace[0] + chatPlace[2] + slop
+                && y >= chatPlace[1] - slop && y <= chatPlace[1] + chatPlace[3] + slop;
+    }
+
+    /**
+     * A touch on the CHAT button: pressed on its down, opens the chat on its up (if still on it).
+     * Returns whether the event was the button's.
+     */
+    private boolean handleChatTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        int index = event.getActionIndex();
+        if (action == MotionEvent.ACTION_DOWN) {
+            chatPointer = -1; // a new gesture: nothing of the last one is still down
+        }
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (chatPointer == -1 && onChatButton(event.getX(index), event.getY(index))) {
+                chatPointer = event.getPointerId(index);
+                redraw();
+                return true;
+            }
+            return false;
+        }
+        if (chatPointer == -1) {
+            return false;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            chatPointer = -1;
+            redraw();
+            return false; // the controls let go of theirs too
+        }
+        if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
+                && event.getPointerId(index) == chatPointer) {
+            chatPointer = -1;
+            if (onChatButton(event.getX(index), event.getY(index))) {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                nativeOpenChat();
+            }
+            redraw();
+            return true;
+        }
+        return false;
+    }
+
+    /** The window lost focus: nothing more of a touch held now comes here, so let go of it all. */
+    void releaseForFocusLoss() {
+        nativeReleaseAll();
+        chatPointer = -1;
+        redraw();
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (handleChatTouch(event)) {
+            return true;
+        }
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             if (!active || !laidOut) {
@@ -219,6 +325,9 @@ public class TouchControlsView extends SurfaceView implements SurfaceHolder.Call
                     || action == MotionEvent.ACTION_POINTER_UP) ? event.getActionIndex() : 0;
             int count = (action == MotionEvent.ACTION_MOVE) ? event.getPointerCount() : 1;
             for (int i = first; i < count + first; i++) {
+                if (event.getPointerId(i) == chatPointer) {
+                    continue; // CHAT's: kept from the controls (a drag would slide onto them)
+                }
                 menu |= (nativeTouch(action, event.getPointerId(i), event.getX(i), event.getY(i)) & 2) != 0;
             }
         }
@@ -236,4 +345,7 @@ public class TouchControlsView extends SurfaceView implements SurfaceHolder.Call
     private static native int nativeGetShapes(float[] out);
     private static native String nativeButtonLabel(int button);
     private static native int nativePoll();
+    private static native int nativeChatButton(float[] out);
+    private static native void nativeOpenChat();
+    private static native void nativeReleaseAll();
 }

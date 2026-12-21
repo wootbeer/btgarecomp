@@ -5,6 +5,11 @@
 // size, and draws the controls from descore_touch_get_shapes(). Their settings come from the General
 // tab (src/main/game_config.cpp) and the game thread reads the buttons and stick (add_touch_input),
 // both through atomics.
+//
+// Netplay's CHAT button (round 233) is Java's to draw and handle, in the same surface; its place
+// comes from the layout here, and whether it shows from the chat (src/netplay/chat.cpp). It shows
+// while the chat can open, with a gamepad in use too (nothing else on a phone opens the chat
+// without a controller binding), unless the Touch Controls tab's Chat Button is off.
 #include <jni.h>
 
 #include <algorithm>
@@ -17,6 +22,7 @@ extern "C" {
 }
 
 #include "btga_android.h"
+#include "btga_netplay.h"
 #include "recompinput/input_state.h"
 #include "ultramodern/ultramodern.hpp"
 
@@ -63,7 +69,11 @@ namespace {
     std::atomic<bool> setting_dpad{ false };
     std::atomic<double> setting_size{ 100.0 };
     std::atomic<double> setting_opacity{ 30.0 };
+    std::atomic<bool> setting_chat_button{ true };
     std::atomic<bool> settings_changed{ false };
+
+    // The CHAT button's place (x, y, w, h), from the last layout.
+    float chat_rect[4] = {};
 
     bool dpad_style = false;
     bool menu_tapped = false;
@@ -162,6 +172,20 @@ namespace {
         // Top centre, side by side (owner: START at the bottom covered the health bar).
         set_button(BUTTON_MENU, w * 0.5f - c * 1.4f - gap * 0.5f, m, c * 1.4f, c * 0.6f);
         set_button(BUTTON_START, w * 0.5f + gap * 0.5f, m, c * 1.4f, c * 0.6f);
+
+        // CHAT (netplay) left of MENU, the same size; under MENU if that would run into L (a
+        // narrow screen at a large Size).
+        const float menu_x = w * 0.5f - c * 1.4f - gap * 0.5f;
+        float chat_x = menu_x - gap - c * 1.4f;
+        float chat_y = m;
+        if (chat_x < m + c * 1.6f + gap) {
+            chat_x = menu_x;
+            chat_y = m + c * 0.6f + gap;
+        }
+        chat_rect[0] = chat_x;
+        chat_rect[1] = chat_y;
+        chat_rect[2] = c * 1.4f;
+        chat_rect[3] = c * 0.6f;
     }
 
     bool initialized = false;
@@ -180,6 +204,10 @@ void btga::android::set_touch_size(double percent) {
 void btga::android::set_touch_opacity(double percent) {
     setting_opacity.store(percent);
     settings_changed.store(true);
+}
+
+void btga::android::set_touch_chat_button(bool shown) {
+    setting_chat_button.store(shown);
 }
 
 void btga::android::add_touch_input(uint16_t* buttons, float* x, float* y) {
@@ -255,6 +283,36 @@ JNIEXPORT jint JNICALL Java_io_github_wootbeer_btgarecomp_TouchControlsView_nati
 JNIEXPORT jstring JNICALL Java_io_github_wootbeer_btgarecomp_TouchControlsView_nativeButtonLabel(
     JNIEnv* env, jclass, jint button) {
     return env->NewStringUTF((button >= 0 && button < BUTTON_COUNT) ? kLabels[button] : "");
+}
+
+// The window lost focus (the notification shade, a dialog, another app): the releases of touches
+// held now go to that window, so let go of whatever the controls hold. descore lets go of
+// everything when a gamepad takes over; that, and back.
+JNIEXPORT void JNICALL Java_io_github_wootbeer_btgarecomp_TouchControlsView_nativeReleaseAll(
+    JNIEnv*, jclass) {
+    if (initialized && !descore_touch_gamepad_connected()) {
+        descore_touch_set_gamepad_connected(true);
+        descore_touch_set_gamepad_connected(false);
+    }
+}
+
+// Netplay's CHAT button: 0 hidden, 1 the chat can open, 2 it's open (a tap brings the keyboard
+// back). Its place into `out` (x, y, w, h).
+JNIEXPORT jint JNICALL Java_io_github_wootbeer_btgarecomp_TouchControlsView_nativeChatButton(
+    JNIEnv* env, jclass, jfloatArray out) {
+    if (!initialized || !setting_chat_button.load()) {
+        return 0;
+    }
+    if (env->GetArrayLength(out) >= 4) {
+        env->SetFloatArrayRegion(out, 0, 4, chat_rect);
+    }
+    return btga::netplay::chat_button_state();
+}
+
+// The CHAT button was tapped: the chat line opens, with the on-screen keyboard.
+JNIEXPORT void JNICALL Java_io_github_wootbeer_btgarecomp_TouchControlsView_nativeOpenChat(
+    JNIEnv*, jclass) {
+    btga::netplay::chat_open_by_button();
 }
 
 // Bit 0: the controls are for now -- a match takes input (not on the launcher, nor while one of the
