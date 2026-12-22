@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 237)
+## Overview (as of round 238)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,36 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-22, round 238: a flicker log for the owner to run (issue 7)
+
+**Owner (Windows):** the sky on the ground is fixed (round 237). The building
+flicker still shows sometimes: a building in its destroyed state for a frame
+or two.
+
+Nothing more to find without running the game (no ROM here), and the owner
+can catch it now, so this round adds a log to run where it happens:
+`BTGA_FLICKER_LOG=<file>` (`src/game/flicker_log.cpp`, called from the sky's
+renderer wrapper with the game's own frame before the sky changes it; only
+reads). Each frame it lists the game's draws (each display-list call at the
+level of the last modelview load, as the queue walker emits a record),
+keyed by view, list and the matrix's translation, and writes a line for
+every one missing for one or two frames between frames that have it: time,
+frame, view, list, Mtx, place, distance from that view's camera (solved
+from its projection, `btga::view_camera` in sky.cpp), how many of the other
+lists at that place were still drawn, and any drawn there only in the gap.
+So a line tells apart:
+- one piece of an object gone while the rest is drawn (round 223's
+  second pieces of two-piece objects): "kept 1 of 1";
+- a whole object culled: "kept 0 of N", nothing new;
+- a different model in its place for those frames (the damaged model, or
+  another detail level): "only in the gap: <list>".
+Pausing the game writes a "paused" line, a mark for "just saw it". Moving
+things change place every frame, so they never show as gaps.
+
+**Checked here:** builds; a standalone test of frames with a two-piece
+object losing its second piece for one frame and another object's model
+swapped for two: both reported as above, with the right distance.
 
 ## 2026-12-22, round 237: Custom sky picture showing on the ground
 

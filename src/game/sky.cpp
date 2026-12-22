@@ -619,6 +619,9 @@ namespace {
         void send_dl(const OSTask* task) override {
             uint8_t* rdram = sky_rdram;
             // Off in netplay: every player sees the game's own sky.
+            if (rdram != nullptr) {
+                btga::flicker_log_frame(rdram, (uint32_t)task->t.data_ptr); // the game's frame, before the sky
+            }
             const int mode = sky_mode.load(std::memory_order_relaxed);
             if (rdram != nullptr && mode != 0 && !btga::netplay::session_active() && !btga::netplay::deterministic()) {
                 add_sky(rdram, (uint32_t)task->t.data_ptr, mode == 2);
@@ -639,6 +642,17 @@ namespace {
     private:
         std::unique_ptr<ultramodern::renderer::RendererContext> inner;
     };
+}
+
+bool btga::view_camera(uint8_t* rdram, uint32_t mtx, double* eye_xyz) {
+    Eye eye{};
+    if (!find_eye(rdram, mtx, eye)) {
+        return false;
+    }
+    eye_xyz[0] = eye.x;
+    eye_xyz[1] = eye.y;
+    eye_xyz[2] = eye.z;
+    return true;
 }
 
 void btga::set_sky_mode(int mode) {
