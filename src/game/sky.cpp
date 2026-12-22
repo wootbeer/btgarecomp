@@ -64,7 +64,7 @@ namespace {
     struct Command {
         uint32_t address;
         uint32_t w0, w1;
-        uint32_t target; // w1 with its segment resolved (G_MTX)
+        uint32_t target; // w1 with its segment resolved (G_MTX, G_SETTIMG)
     };
 
     constexpr int kMaxCommands = 200000;
@@ -84,7 +84,7 @@ namespace {
         for (int n = 0; n < kMaxCommands; n++) {
             const uint32_t w0 = word(rdram, address), w1 = word(rdram, address + 4);
             const uint32_t op = w0 >> 24;
-            commands.push_back({ address, w0, w1, op == 0xDA ? k0(resolve(w1)) : 0 });
+            commands.push_back({ address, w0, w1, (op == 0xDA || op == 0xFD) ? k0(resolve(w1)) : 0 });
             if (op == 0xDB && ((w0 >> 16) & 0xFF) == 6) { // G_MOVEWORD, a segment
                 segments[(w0 & 0xFFFF) / 4 & 15] = w1;
             }
@@ -409,39 +409,117 @@ namespace {
     int logged_frames = 0;
 
     // The texture state a textured dome changes, as the game had it before
-    // command `at`: its texture image, load and render tiles and their size,
-    // and G_TEXTURE (the frame's last one if none came before; off if it has
-    // none). TMEM itself the game's next texture loads again.
+    // command `at`, as commands to put it back:
+    // - TMEM: the dome's picture fills its first 2 KB, and the game can draw
+    //   with a texture it loaded before the projection (round 236: a
+    //   ground texture came out as the custom sky). The game's own last loads
+    //   into those 2 KB are done again, in their order, each with the image
+    //   and load tile it had: then every byte holds what it held.
+    // - the tiles those loads and the dome set (descriptor and size), the
+    //   texture image, and G_TEXTURE (the frame's last one if none came
+    //   before; off if it has none).
     std::vector<uint64_t> texture_state(const std::vector<Command>& commands, size_t at) {
         std::vector<uint64_t> state;
-        auto last = [&](auto match) -> const Command* {
-            for (size_t i = at; i-- > 0;) {
+        const auto op = [](const Command& c) { return c.w0 >> 24; };
+        const auto tile_of = [](const Command& c) { return (c.w1 >> 24) & 7; };
+        const auto as_word = [](const Command& c) { return (uint64_t)c.w0 << 32 | c.w1; };
+        auto last_before = [&](size_t end, auto match) -> const Command* {
+            for (size_t i = end; i-- > 0;) {
                 if (match(commands[i])) {
                     return &commands[i];
                 }
             }
             return nullptr;
         };
-        const auto op = [](const Command& c) { return c.w0 >> 24; };
-        const auto tile = [](const Command& c) { return (c.w1 >> 24) & 7; };
-        const Command* image = last([&](const Command& c) { return op(c) == 0xFD; });
-        const Command* load_tile = last([&](const Command& c) { return op(c) == 0xF5 && tile(c) == 7; });
-        const Command* render_tile = last([&](const Command& c) { return op(c) == 0xF5 && tile(c) == 0; });
-        const Command* render_size = last([&](const Command& c) { return op(c) == 0xF2 && tile(c) == 0; });
-        for (const Command* c : { image, load_tile, render_tile, render_size }) {
-            if (c != nullptr) {
-                state.push_back((uint64_t)c->w0 << 32 | c->w1);
+        auto tile_descriptor = [&](size_t end, uint32_t tile) {
+            return last_before(end, [&](const Command& c) { return op(c) == 0xF5 && tile_of(c) == tile; });
+        };
+
+        // The game's loads that last wrote each of the dome's 256 TMEM words.
+        constexpr uint32_t kDomeWords = kTextureSize * kTextureSize * 2 / 8;
+        constexpr size_t kMaxLoads = 32;
+        bool covered[kDomeWords] = {};
+        uint32_t uncovered = kDomeWords;
+        std::vector<size_t> loads;
+        uint32_t tiles_used = (1u << 0) | (1u << 7); // the dome's own
+        for (size_t i = at; i-- > 0 && uncovered > 0 && loads.size() < kMaxLoads;) {
+            const Command& c = commands[i];
+            const uint32_t o = op(c);
+            if (o != 0xF3 && o != 0xF4 && o != 0xF0) {
+                continue;
             }
-        }
-        const Command* texture = last([&](const Command& c) { return op(c) == 0xD7; });
-        if (texture == nullptr) {
-            for (size_t i = commands.size(); i-- > 0 && texture == nullptr;) {
-                if (op(commands[i]) == 0xD7) {
-                    texture = &commands[i];
+            const Command* descriptor = tile_descriptor(i, tile_of(c));
+            if (descriptor == nullptr) {
+                continue;
+            }
+            const uint32_t tmem = descriptor->w0 & 0x1FF;            // in 8-byte words
+            const uint32_t line = (descriptor->w0 >> 9) & 0x1FF;
+            const uint32_t siz = (descriptor->w0 >> 19) & 3;
+            uint32_t words = 0;
+            if (o == 0xF3) {        // LoadBlock: lrs + 1 texels (32-bit ones half in each TMEM half)
+                const uint32_t texels = ((c.w1 >> 12) & 0xFFF) + 1;
+                words = (((siz == 3) ? texels * 2 : (texels << siz >> 1)) + 7) / 8;
+            }
+            else if (o == 0xF4) {   // LoadTile: rows of `line` words
+                const uint32_t ult = (c.w0 & 0xFFF) >> 2, lrt = (c.w1 & 0xFFF) >> 2;
+                words = (lrt >= ult ? lrt - ult + 1 : 0) * line;
+            }
+            else {                  // LoadTLUT: one word per entry
+                words = ((c.w1 >> 14) & 0x3FF) + 1;
+            }
+            bool needed = false;
+            for (uint32_t w = tmem; w < tmem + words && w < kDomeWords; w++) {
+                if (!covered[w]) {
+                    covered[w] = true;
+                    uncovered--;
+                    needed = true;
                 }
             }
+            if (needed) {
+                loads.push_back(i);
+                tiles_used |= 1u << tile_of(c);
+            }
         }
-        state.push_back(texture != nullptr ? ((uint64_t)texture->w0 << 32 | texture->w1) : 0xD700000000000000ull);
+        for (size_t n = loads.size(); n-- > 0;) {
+            const size_t i = loads[n];
+            const Command* image = last_before(i, [&](const Command& c) { return op(c) == 0xFD; });
+            const Command* descriptor = tile_descriptor(i, tile_of(commands[i]));
+            if (image == nullptr || descriptor == nullptr) {
+                continue;
+            }
+            // The image as it was then (its segment may have moved since).
+            state.push_back((uint64_t)image->w0 << 32 | (image->target & 0x1FFFFFFFu));
+            state.push_back(as_word(*descriptor));
+            state.push_back(0xE600000000000000ull);                 // gDPLoadSync
+            state.push_back(as_word(commands[i]));
+        }
+        state.push_back(0xE700000000000000ull);                     // gDPPipeSync
+
+        for (uint32_t tile = 0; tile < 8; tile++) {
+            if ((tiles_used & (1u << tile)) == 0) {
+                continue;
+            }
+            if (const Command* descriptor = tile_descriptor(at, tile)) {
+                state.push_back(as_word(*descriptor));
+            }
+            // Its size as last set: by G_SETTILESIZE, or by a LoadTile
+            // (the same fields). A LoadBlock's was set again above if it
+            // mattered for TMEM, and is no render tile's.
+            const Command* size = last_before(at, [&](const Command& c) {
+                return (op(c) == 0xF2 || op(c) == 0xF4) && tile_of(c) == tile;
+            });
+            if (size != nullptr) {
+                state.push_back((uint64_t)((size->w0 & 0x00FFFFFFu) | 0xF2000000u) << 32 | size->w1);
+            }
+        }
+        if (const Command* image = last_before(at, [&](const Command& c) { return op(c) == 0xFD; })) {
+            state.push_back(as_word(*image));
+        }
+        const Command* texture = last_before(at, [&](const Command& c) { return op(c) == 0xD7; });
+        if (texture == nullptr) {
+            texture = last_before(commands.size(), [&](const Command& c) { return op(c) == 0xD7; });
+        }
+        state.push_back(texture != nullptr ? as_word(*texture) : 0xD700000000000000ull);
         return state;
     }
 
