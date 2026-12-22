@@ -95,6 +95,12 @@ namespace btga {
     // version (for the sky folder's rt64.json).
     uint64_t sky_texture_hash();
     uint32_t sky_texture_hash_version();
+    // The camera of a perspective view-and-projection Mtx (src/game/sky.cpp):
+    // false for an orthographic one.
+    bool view_camera(uint8_t* rdram, uint32_t mtx, double* eye_xyz);
+    // Testing (src/game/flicker_log.cpp, BTGA_FLICKER_LOG=<file>): each frame
+    // on its way to the renderer, models that drop out for a frame or two.
+    void flicker_log_frame(uint8_t* rdram, uint32_t root);
     // Puts the sky in the frames on their way to the renderer.
     std::unique_ptr<ultramodern::renderer::RendererContext> wrap_sky_renderer(
         uint8_t* rdram, std::unique_ptr<ultramodern::renderer::RendererContext> inner);
