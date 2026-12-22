@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 236)
+## Overview (as of round 237)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,36 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-22, round 237: Custom sky picture showing on the ground
+
+**Owner (Windows, round 236's build):** the flickering seems better; only one
+spot where a building briefly showed its destroyed layer. But sometimes the
+custom sky picture is drawn on the ground (a screenshot: the ground tiles of a
+plaza on a Europe map show the sky picture, tiled).
+
+**Cause** (`src/game/sky.cpp`): the textured dome loads its 32 x 32 picture
+into the first 2 KB of TMEM, and afterwards only the tile settings, the
+texture image and G_TEXTURE were put back, on the assumption that the game
+loads its textures again before drawing. It doesn't always: here a ground
+texture loaded before the view's projection was drawn after it with no new
+load, so it read the dome's picture from TMEM, and RT64, hashing that TMEM,
+swapped in the custom image. (Simple has no texture, so it wasn't affected.)
+
+**Fix:** `texture_state()` now also puts TMEM back. From the projection
+backwards it finds the game's last loads (LoadBlock, LoadTile, LoadTLUT)
+until every word of the dome's 2 KB is accounted for (at most 32), and the
+dome's list does them again in their order, each with the texture image (its
+segment resolved as it was then) and load tile it had; then every tile those
+loads or the dome touched gets its last descriptor and size before the
+projection (a LoadTile's size as a SetTileSize), then the image and
+G_TEXTURE. The list has room (about 790 of 1016 commands at most).
+
+**Checked here:** a made-up frame (a 32 x 32 texture through a segment that
+then moves, one in TMEM's upper half, a 4-row LoadTile on tile 6, then the
+projection and a draw): a TMEM simulator over the game's commands gives the
+same contents for all 512 words, and the same tiles, with the sky inserted
+as without it.
 
 ## 2026-12-21, round 236: depth precision at the farther draw distances (issue 7)
 
@@ -138,7 +168,10 @@ Edge 48 / 214FDFB1; the intro's projection left alone; the override).
 The sky's eye and far plane (`find_eye`) are solved from the matrix, so
 they follow.
 
-**Owner's test:** Very Far or Map Edge, driving where buildings flickered
+**Owner's test** (round 237): better; one spot where a building briefly
+showed its destroyed layer.
+
+**Next owner's test:** Very Far or Map Edge, driving where buildings flickered
 (Parliament, Slave Fortress); and look for anything cut close to the camera.
 If it's better but not gone, try `BTGA_NEAR_PLANE=64`; if Original Draw
 Distance still flickers, it's something else (this changes nothing there).
