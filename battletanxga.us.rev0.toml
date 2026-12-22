@@ -2371,3 +2371,12 @@ before_vram = 0x800E387C
 text = """
     { extern void btga_turret_draw_distance(uint8_t *rdram, recomp_context *ctx); btga_turret_draw_distance(rdram, ctx); }
 """
+
+# Steady Distant Scenery skips the game's occlusion test (round 239,
+# src/game/steady_scenery.cpp): func_800ABF38 answers "not hidden" at once.
+[[patches.hook]]
+func = "func_800ABF38"
+before_vram = 0x800ABF38
+text = """
+    { extern int btga_scenery_skip_occlusion(uint8_t *rdram, recomp_context *ctx); if (btga_scenery_skip_occlusion(rdram, ctx)) { return; } }
+"""

@@ -27,6 +27,21 @@
 // the camera's distance wobbles around that threshold (a few in three
 // minutes).
 //
+// Round 239 (issue 7, "a building shows its destroyed state for a frame or
+// two"): func_800AC538's test is a clip of the object's rectangle to the view
+// (func_800AAEA0) and then an occlusion test against that same coarse buffer
+// (func_800ABF38). The occlusion part failed for runs of up to three frames
+// at a time, longer than the hold then (2), and a building with a base drawn
+// by something else at its place (London - Parliament: 27 of 30 lists gone,
+// 3 left) looked wrecked for those frames. With the option on the occlusion
+// part is skipped (every object in view and range is drawn; depth testing
+// hides what's behind), and the hold is 4 frames for the clip, which can
+// flap at the edge of the view. Drawing everything in range stays inside the
+// game's per-frame limits: Map Edge at London - Parliament peaked at 2995
+// draw items (room for 0x2000 above Original, draw_limits.cpp) and 166
+// display lists (the queue takes 300); Original peaked at 910 items (the
+// game's 2288).
+//
 // The list changes what the drawing code writes to game memory (type-2
 // objects set a per-view bit at +0x4D, the draw item pool), so in netplay the
 // host's setting is everyone's (src/netplay/settings.cpp); the history below
@@ -44,7 +59,7 @@
 namespace {
     std::atomic<bool> steady_setting{ true };
 
-    constexpr uint32_t kHold = 2;      // frames an object stays after it drops out
+    constexpr uint32_t kHold = 4;      // frames an object stays after it drops out
     constexpr uint32_t kListMax = 256; // func_800AF978's list at sp+0x28: 0x400 bytes
     constexpr uint32_t kViews = 4;
 
@@ -140,4 +155,17 @@ extern "C" void btga_scenery_object_test(uint8_t* rdram, recomp_context* ctx) {
     else if (btga::steady_scenery() && h.last_passed[index] != 0 && h.frame - h.last_passed[index] <= kHold) {
         ctx->r2 = 1;
     }
+}
+
+// func_800ABF38's entry (round 239): the occlusion part of func_800AC538's
+// test, whether the object's columns in the coarse depth buffer are all
+// nearer than it. With the option on it answers "not hidden" ($v0 = 1) at
+// once; returns 1 when the game's own code is to be skipped. It only reads
+// memory, and func_800AC538 is its only caller outside itself.
+extern "C" int btga_scenery_skip_occlusion(uint8_t* rdram, recomp_context* ctx) {
+    if (!btga::steady_scenery()) {
+        return 0;
+    }
+    ctx->r2 = 1;
+    return 1;
 }

@@ -55,6 +55,15 @@ namespace {
         }
     }
 
+    // Lists the game builds anew each frame, so a new address every frame: the
+    // per-frame Mtx pools and display lists (0x801298C0-0x80157F80), each
+    // object's lights (func_800AA058's three buffers at 0x8017CEE0,
+    // 0x8018CEE0, 0x8019CEE0), and the display lists moved above 8 MB.
+    bool per_frame(uint32_t list) {
+        return (list >= 0x801298C0u && list < 0x80158000u) || (list >= 0x8017C000u && list < 0x801AD000u) ||
+            (list >= 0x80C00000u && list < 0x80E00000u);
+    }
+
     struct Draw {
         uint32_t view;
         uint32_t dl;
@@ -91,7 +100,8 @@ namespace {
     int lines = 0;
     uint64_t frame_number = 0;
     std::chrono::steady_clock::time_point started;
-    Frame history[4]; // [0] newest
+    constexpr int kHistory = 8;
+    Frame history[kHistory]; // [0] newest
     int frames_kept = 0;
 
     bool read_frame(uint8_t* rdram, uint32_t root, Frame& frame) {
@@ -115,14 +125,27 @@ namespace {
             }
             else if (op == 0xDA) { // G_MTX
                 const uint32_t target = k0(resolve(w1));
-                if ((w0 & 0x04) != 0) { // a projection: a new view if loaded
-                    if ((w0 & 0x02) != 0) {
-                        view++;
-                        double eye[3];
-                        const bool found = btga::view_camera(rdram, target, eye);
-                        frame.eyes.emplace_back(found, 0.0);
-                        frame.eye_at.push_back({ eye[0], eye[1], eye[2] });
+                if ((w0 & 0x04) != 0 && (w0 & 0x02) != 0) { // a projection loaded
+                    // A view is a 3D camera (the same one loaded again keeps its
+                    // number); draws under a 2D projection (the HUD) aren't kept.
+                    double eye[3];
+                    view = -1;
+                    if (btga::view_camera(rdram, target, eye)) {
+                        for (size_t v = 0; v < frame.eye_at.size() && view < 0; v++) {
+                            const auto& e = frame.eye_at[v];
+                            if (std::fabs(e[0] - eye[0]) < 1 && std::fabs(e[1] - eye[1]) < 1 && std::fabs(e[2] - eye[2]) < 1) {
+                                view = (int)v;
+                            }
+                        }
+                        if (view < 0) {
+                            view = (int)frame.eye_at.size();
+                            frame.eyes.emplace_back(true, 0.0);
+                            frame.eye_at.push_back({ eye[0], eye[1], eye[2] });
+                        }
                     }
+                }
+                else if ((w0 & 0x04) != 0) {
+                    // a projection multiplied: leave the view as it is
                 }
                 else {
                     modelview = target;
@@ -133,7 +156,7 @@ namespace {
                 const uint32_t target = k0(resolve(w1));
                 const bool viewport = (w1 >> 24) == 0x01 && (w1 & 0xFFFFFF) < 0x400;
                 if (((w0 >> 16) & 0xFF) == 0) {
-                    if (view >= 0 && modelview != 0 && stack.size() == modelview_depth && !viewport) {
+                    if (view >= 0 && modelview != 0 && stack.size() == modelview_depth && !viewport && !per_frame(target)) {
                         Draw d{ (uint32_t)view, target, modelview, {} };
                         translation(rdram, modelview, d.place);
                         frame.draws.push_back(d);
@@ -178,6 +201,21 @@ namespace {
         const Frame& before = history[gap + 1];
         const Frame& after = history[0];
         const uint64_t place = place_key(d.view, d.place);
+        // Animated: its lists there changed in 5 or more of the last 7 steps
+        // (models cycling through lists, the HUD's spinning icons).
+        auto sorted_lists = [&](const Frame& f) {
+            auto it = f.lists_at.find(place);
+            std::vector<uint32_t> v = it != f.lists_at.end() ? it->second : std::vector<uint32_t>{};
+            std::sort(v.begin(), v.end());
+            return v;
+        };
+        int changes = 0;
+        for (int i = 0; i + 1 < frames_kept; i++) {
+            changes += sorted_lists(history[i]) != sorted_lists(history[i + 1]) ? 1 : 0;
+        }
+        if (changes >= 5) { // a gap itself is 2 changes
+            return;
+        }
         double distance = -1;
         if (d.view < missing.eyes.size() && missing.eyes[d.view].first) {
             const auto& e = missing.eye_at[d.view];
@@ -267,11 +305,11 @@ namespace btga {
             frame.keys.insert(draw_key(d));
             frame.lists_at[place_key(d.view, d.place)].push_back(d.dl);
         }
-        for (int i = 3; i > 0; i--) {
+        for (int i = kHistory - 1; i > 0; i--) {
             history[i] = std::move(history[i - 1]);
         }
         history[0] = std::move(frame);
-        frames_kept = std::min(frames_kept + 1, 4);
+        frames_kept = std::min(frames_kept + 1, kHistory);
         if (frames_kept < 3) {
             return;
         }

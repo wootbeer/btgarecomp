@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 238)
+## Overview (as of round 239)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,66 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-22, round 239: buildings dropped by the game's occlusion test (issue 7)
+
+**Owner (Windows):** a building still shows its destroyed state for a frame
+or two now and then.
+
+The owner supplied the ROM for this round, so the game ran here: Linux,
+Xvfb, Mesa's software Vulkan (lavapipe), a scripted pad, Very Far, the
+flicker log from round 238, and temporary probes in func_800AF978 (each
+object's visit, per-view bit, func_800AC538's answer and the calls inside
+it, the queue calls and their results). The ROM, the generated code and
+the probes are not committed.
+
+**Found:** func_800AC538, the per-object test of the scenery loop, is a
+clip of the object's rectangle to the view (func_800AAEA0) and then an
+occlusion test (func_800ABF38) against the coarse depth buffer that round
+218 describes. That occlusion test failed for runs of one to three frames
+at a time on objects in plain view, and round 219's hold (2 frames) didn't
+cover the three-frame runs. At London - Parliament it took one building's
+27 lists out of 30 for two frames, six times in four minutes, while the 3
+others at the same place stayed: the building gone and what stands at its
+foot left, which reads as wrecked. With the occlusion test skipped, that
+building had no gap in the same drive, and whole-object drops there went
+from 281 log lines to 85 (one drive each; the AI makes no two drives
+alike). With the hold at 4 as well (below), two more drives there had 29
+and 21, none of them an object losing most of its lists; what's left is
+single-list objects at the edge of the view.
+
+**Changed** (Steady Distant Scenery on, the default; off is the game's own
+behaviour; in netplay the host's setting, as before):
+- func_800ABF38 answers "not hidden" at once (a hook at its entry;
+  `src/game/steady_scenery.cpp`). It only reads memory, and
+  func_800AC538 is its only caller outside itself. Everything in view and
+  range is drawn; depth testing hides what's behind.
+- The hold is 4 frames instead of 2, for the clip, which can flap at the
+  edge of the view.
+
+Drawing everything in range stays inside the game's per-frame limits:
+Map Edge at Parliament peaked at 2995 draw items (room for 0x2000 above
+Original, round 161) and 166 display lists (func_8007B1F0 takes 300),
+with no draw refused; Original peaked at 910 items (the game's 2288).
+
+**Ruled out here:** the draw queue refusing draws (none, at any distance);
+detail levels flipping back and forth (kind 0 and kind 1 pick a level by
+distance with no hysteresis, but no A-B-A flip showed in a Parliament
+drive). Left in the log and taken as the game's own: a light at
+Parliament that blinks off for 2 frames in 11, and small slots on burning
+or damaged buildings cycling through shared lists (0x8040xxxx-0x8043xxxx).
+
+**Flicker log** (`BTGA_FLICKER_LOG`, round 238): it now leaves out lists
+built anew every frame (the Mtx pools, the lights, the moved display
+lists), keeps 8 frames and skips places whose lists changed in 5 or more
+of the last 7 steps (animations), and numbers views by camera: the same
+eye reuses its number and draws under a 2D projection (the HUD) aren't
+kept. Before this the log was flooded by lights lists and spinning HUD
+icons, and every projection reload made a new view.
+
+**Note for testing here:** `pkill` doesn't stop the game under Xvfb; an
+earlier batch ran with a dozen copies at once, and its numbers (which
+favoured the change far more) were thrown out.
 
 ## 2026-12-22, round 238: a flicker log for the owner to run (issue 7)
 
