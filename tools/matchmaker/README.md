@@ -54,6 +54,15 @@ npx wrangler dev --port 8787
 ```
 and launch both games with `BTGA_MATCHMAKER=http://127.0.0.1:8787`.
 
+## Testing it
+
+```
+node tools/matchmaker/test.mjs
+```
+from the repo's root, before deploying a change. It runs `worker.js` with
+in-memory stand-ins for the Durable Objects and its own clock, and sends
+nothing over the network.
+
 ## Public games
 
 A host with Public on is listed under its lobby name (letters, digits,

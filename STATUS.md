@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 241)
+## Overview (as of round 242)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,23 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-23, round 242: the join code server and IPv6 players
+
+`tools/matchmaker/worker.js` only; the game and its netplay build ID don't
+change. The owner deploys it (`npx wrangler deploy`).
+
+- **Fixed:** the limit of 3 new public games per address in 10 minutes took
+  every IPv6 player for one blank address, so together they could list only
+  3. It now goes by the IPv6 address's first 64 bits (one home's network).
+  Joining by code wasn't affected.
+- **Fixed:** an address claimed over IPv6 was passed on to the other player
+  unchecked. The caller's IPv4 address can't be seen there, so it still
+  can't be matched, but home, loopback, link-local, multicast and reserved
+  addresses and ports below 1024 are dropped.
+- **Added:** `tools/matchmaker/test.mjs` (`node tools/matchmaker/test.mjs`):
+  10 checks, no network. The old worker.js fails the two for these fixes;
+  the new one passes all.
 
 ## 2026-12-23, round 241: buildings that can be destroyed (issue 7)
 

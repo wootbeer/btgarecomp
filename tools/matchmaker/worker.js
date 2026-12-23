@@ -53,6 +53,29 @@ function clientIp(request) {
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : "";
 }
 
+// Whose request this is, for LISTINGS_PER_IP: the IPv4 address, or an IPv6
+// address's first 64 bits (one home's network; its devices change the rest).
+function limitKey(request) {
+  const ip = (request.headers.get("cf-connecting-ip") || "").toLowerCase();
+  if (!/^[0-9a-f:]+$/.test(ip) || !ip.includes(":")) return clientIp(request);
+  const [head, tail] = ip.split("::");
+  const groups = head ? head.split(":") : [];
+  if (tail !== undefined) {
+    const rest = tail ? tail.split(":") : [];
+    while (groups.length + rest.length < 8) groups.push("0");
+    groups.push(...rest);
+  }
+  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":");
+}
+
+// An address a player on the internet could have: not a home, loopback,
+// link-local, multicast or reserved one, and not a system service's port.
+function playerAddress(value) {
+  const [ip, port] = value.split(":");
+  const [a, b] = ip.split(".").map(Number);
+  return !privateAddress(value) && a !== 0 && a !== 127 && a < 224 && !(a === 169 && b === 254) && Number(port) >= 1024;
+}
+
 function seen(request, local) {
   const ip = request.headers.get("cf-connecting-ip") || "";
   const port = local === "-" ? "" : local.split(":")[1];
@@ -256,17 +279,18 @@ export default {
       if (!v) return text("version", 409);
       // Only addresses that are the caller's: its outside address as seen
       // here, and one on a home network; others are dropped, so nobody can
-      // have a game send to someone else.
+      // have a game send to someone else. A request over IPv6 doesn't show
+      // the caller's IPv4 address, so there only impossible ones are dropped.
       const ip = clientIp(request);
       const seenHere = seen(request, local); // the game's own port, at the address the request came from
-      if (addr !== "-" && ip && addr.split(":")[0] !== ip) addr = "-";
+      if (addr !== "-" && (ip ? addr.split(":")[0] !== ip : !playerAddress(addr))) addr = "-";
       if (local !== "-" && !privateAddress(local)) local = "-";
       forward.searchParams.set("addr", addr);
       forward.searchParams.set("local", local);
       forward.searchParams.set("seen", seenHere);
       forward.searchParams.set("v", v);
       forward.searchParams.set("vn", (p.get("vn") || "").replace(/[^A-Za-z0-9 .()-]/g, "").slice(0, 31));
-      forward.searchParams.set("ip", ip);
+      forward.searchParams.set("ip", limitKey(request));
     }
     if (route === "/host" && p.get("public") === "1") {
       forward.searchParams.set("public", "1");
