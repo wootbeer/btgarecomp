@@ -2380,3 +2380,43 @@ before_vram = 0x800ABF38
 text = """
     { extern int btga_scenery_skip_occlusion(uint8_t *rdram, recomp_context *ctx); if (btga_scenery_skip_occlusion(rdram, ctx)) { return; } }
 """
+
+# Round 240 (src/game/steady_scenery.cpp): with Steady Distant Scenery on, an
+# occluder (flag 0x80) that isn't in this frame's visible list goes through the
+# per-object loop's test instead of being skipped.
+[[patches.hook]]
+func = "func_800AF978"
+before_vram = 0x800AFD60
+text = """
+    { extern void btga_scenery_occluder_skip(uint8_t *rdram, recomp_context *ctx); btga_scenery_occluder_skip(rdram, ctx); }
+"""
+
+# Round 240 (src/game/flicker_log.cpp): the flicker log's notes on the scenery
+# pass. They do nothing unless BTGA_FLICKER_LOG is set.
+[[patches.hook]]
+func = "func_800AF978"
+before_vram = 0x800AF978
+text = """
+    { extern void btga_flicker_scenery_pass(uint8_t *rdram, recomp_context *ctx); btga_flicker_scenery_pass(rdram, ctx); }
+"""
+
+[[patches.hook]]
+func = "func_800AF978"
+before_vram = 0x800AFD58
+text = """
+    { extern void btga_flicker_scenery_visit(uint8_t *rdram, recomp_context *ctx); btga_flicker_scenery_visit(rdram, ctx); }
+"""
+
+[[patches.hook]]
+func = "func_800AF978"
+before_vram = 0x800AFD90
+text = """
+    { extern void btga_flicker_scenery_bit(uint8_t *rdram, recomp_context *ctx); btga_flicker_scenery_bit(rdram, ctx); }
+"""
+
+[[patches.hook]]
+func = "func_800AF978"
+before_vram = 0x800AFE44
+text = """
+    { extern void btga_flicker_scenery_queued(uint8_t *rdram, recomp_context *ctx); btga_flicker_scenery_queued(rdram, ctx); }
+"""

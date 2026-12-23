@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 239)
+## Overview (as of round 240)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,53 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-23, round 240: occluders drawn only while nearest (issue 7)
+
+**Owner (Windows, round 239's build, Map Edge, with the flicker log):**
+still doing it. The log had a dozen frames in two minutes where 8 to 43 map
+objects went at once for a frame or two, whole buildings among them ("kept
+0 of 23"). Their places, against the camera solved from each line's
+distance, lie in one narrow wedge from the camera (a few degrees, out to
+the draw distance). None of round 239's runs here had one.
+
+**Found:** func_800AF978's first loop writes the objects with flag 0x80 at
++0x4E (the occluders, the big buildings) into the coarse buffer
+(func_800AB980), func_800ABE6C lists the object nearest in each of its 300
+columns, and the occluders are drawn from that list only: the per-object
+loop skips them (0x800AFD60). So a building is drawn only while it's
+nearest in some column, which round 239 left alone. Anything near the
+camera that takes a few columns hides everything behind it in a wedge, and
+a building listed only now and then outlives the hold (here, a building at
+Parliament gone 2 frames in 11). (The list held at most 18 objects here at
+Map Edge, so func_800ABE6C, which has no cap, doesn't overrun the list's
+256 places.)
+
+**Changed** (Steady Distant Scenery on; `src/game/steady_scenery.cpp`): an
+occluder that isn't in this frame's list (the game's, or held) goes on
+through the per-object loop, its per-view bit and func_800AC538's test (and
+the hold) like any other object; one in the list is still left to the list,
+so nothing is drawn twice. Peaks at Parliament: 3313 draw items at Map
+Edge, 3234 at Very Far, 1446 at Original (the game's own limit there,
+2288); 166 display lists at most (300).
+
+**Flicker log:** with the log on, the scenery pass notes its decision for
+each object, and a map object's line ends with them for the frame before
+and the gap ("game: v0 VBHD | v0 VBF": visited, per-view bit set, held then
+failed; the letters are in `src/game/flicker_log.cpp`). Passes are matched
+to frames by a no-op mark the log writes into the display list at the end
+of the queue walk (G_RDPPIPESYNC with 0xBE in the top byte of its second
+word); without the log nothing is written. Each line also gives the
+object's place on screen in the gap frame (through that view's
+projection), or "behind the camera".
+
+**Checked here** (Parliament, the scripted drive): Very Far, no object went
+whole while on screen (85 went off screen or behind, all failing the view
+test past the hold, which is right). Original: the ones on screen were at
+the draw distance's edge in the fog (5138 against 5000, and two while the
+game was still raising it from 3400 at the start), as on the N64. Before
+this change a Map Edge run had 10 lines of a building out of the list past
+the hold ("KV | V"); after it, none.
 
 ## 2026-12-22, round 239: buildings dropped by the game's occlusion test (issue 7)
 

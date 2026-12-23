@@ -21,6 +21,23 @@
 // Moving things (tanks, effects) change place every frame, so they never
 // show as gaps. Pausing the game writes a "paused" line: a mark for where
 // a flicker was just seen. At most 20,000 lines.
+//
+// Map objects (round 240): with the log on, the scenery pass (func_800AF978,
+// once per view) also notes what it decided for each object, and the line
+// for a map object's gap ends with those decisions in the frame before and
+// the first frame without it ("game:"), one group per pass:
+//   L  in the game's visible list (func_800ABE6C)  K  kept in it by the hold
+//   V  visited by the per-object loop              B  its per-view bit set
+//   b  its per-view bit clear (skipped)            P  passed func_800AC538
+//   F  failed it                                   H  failed, kept by the hold
+//   D  went on to be queued (lights, model)        -  not seen in that pass
+// The line also says where the object's origin is on screen in the gap
+// frame ("screen x, y" through that view's projection: -1 to 1 is the
+// game's 4:3 picture, widescreen shows x out to "sides"), or that it's
+// behind the camera: a model gone while off screen can't be seen.
+// Each pass is matched to its frame by a no-op mark in the display list
+// (G_RDPPIPESYNC with 0xBE in its second word's top byte), written at the
+// end of the draw queue's walk; only with the log on.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -28,6 +45,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -55,6 +74,17 @@ namespace {
         }
     }
 
+    // An Mtx as 16 doubles, row-major (s15.16: integer halves, then fractions).
+    std::array<double, 16> matrix(uint8_t* rdram, uint32_t m) {
+        std::array<double, 16> out{};
+        for (int i = 0; i < 16; i++) {
+            const uint32_t hi = (uint16_t)MEM_H(0, (gpr)(int32_t)(m + i * 2));
+            const uint32_t lo = (uint16_t)MEM_H(0, (gpr)(int32_t)(m + 32 + i * 2));
+            out[i] = (int32_t)((hi << 16) | lo) / 65536.0;
+        }
+        return out;
+    }
+
     // Lists the game builds anew each frame, so a new address every frame: the
     // per-frame Mtx pools and display lists (0x801298C0-0x80157F80), each
     // object's lights (func_800AA058's three buffers at 0x8017CEE0,
@@ -79,7 +109,71 @@ namespace {
         std::unordered_map<uint64_t, std::vector<uint32_t>> lists_at;       // view, place -> lists
         std::vector<std::pair<bool, double>> eyes;                           // per view: found, x y z below
         std::vector<std::array<double, 3>> eye_at;
+        std::vector<std::array<double, 16>> projection;                      // per view, row-major
+        std::vector<uint32_t> passes;                                        // scenery passes' marks
     };
+
+    // The scenery passes' decisions (game thread), by mark.
+    enum : uint8_t {
+        kListed = 0x01, kListHeld = 0x02, kVisited = 0x04, kBitChecked = 0x08,
+        kBitSet = 0x10, kPassed = 0x20, kHeld = 0x40, kQueued = 0x80,
+    };
+    struct Pass {
+        uint32_t mark = 0; // 0 until the queue walk that follows it
+        uint32_t view = 0;
+        std::unordered_map<uint32_t, uint8_t> objects; // record address -> decisions
+    };
+    std::mutex passes_mutex;
+    std::deque<Pass> passes;   // newest last
+    uint32_t next_mark = 1;
+    constexpr size_t kMaxPasses = 256;
+
+    bool logging() {
+        static const bool on = [] {
+            const char* path = std::getenv("BTGA_FLICKER_LOG");
+            return path != nullptr && *path != '\0';
+        }();
+        return on;
+    }
+
+    void note(uint32_t object, uint8_t bits) {
+        std::lock_guard<std::mutex> lock(passes_mutex);
+        if (!passes.empty() && passes.back().mark == 0) {
+            passes.back().objects[object] |= bits;
+        }
+    }
+
+    std::string decisions(uint8_t d) {
+        std::string s;
+        if (d & kListed) s += 'L';
+        if (d & kListHeld) s += 'K';
+        if (d & kVisited) s += 'V';
+        if (d & kBitChecked) s += (d & kBitSet) ? 'B' : 'b';
+        if (d & kPassed) s += 'P';
+        else if (d & kHeld) s += 'H';
+        else if ((d & kBitSet) != 0) s += 'F';
+        if (d & kQueued) s += 'D';
+        return s.empty() ? "-" : s;
+    }
+
+    // The decisions about `object` in a frame's passes: " v0 VBP" per pass.
+    std::string frame_decisions(const std::vector<uint32_t>& marks, uint32_t object) {
+        std::string s;
+        std::lock_guard<std::mutex> lock(passes_mutex);
+        for (uint32_t mark : marks) {
+            for (const Pass& p : passes) {
+                if (p.mark != mark) {
+                    continue;
+                }
+                auto it = p.objects.find(object);
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), " v%u %s", p.view,
+                    it != p.objects.end() ? decisions(it->second).c_str() : "-");
+                s += buf;
+            }
+        }
+        return s.empty() ? " (no pass)" : s;
+    }
 
     uint64_t place_key(uint32_t view, const int32_t (&p)[3]) {
         uint64_t h = 1469598103934665603ull;
@@ -141,6 +235,7 @@ namespace {
                             view = (int)frame.eye_at.size();
                             frame.eyes.emplace_back(true, 0.0);
                             frame.eye_at.push_back({ eye[0], eye[1], eye[2] });
+                            frame.projection.push_back(matrix(rdram, target));
                         }
                     }
                 }
@@ -151,6 +246,9 @@ namespace {
                     modelview = target;
                     modelview_depth = stack.size();
                 }
+            }
+            else if (op == 0xE7 && (w1 >> 24) == 0xBE) { // a scenery pass's mark
+                frame.passes.push_back(w1 & 0xFFFFFF);
             }
             else if (op == 0xDE) { // G_DL
                 const uint32_t target = k0(resolve(w1));
@@ -251,12 +349,39 @@ namespace {
                 extra += buf;
             }
         }
-        char text[512];
+        // Where it is on screen in the gap frame (the view's projection, the
+        // game's 4:3: x from -1 to 1 across the 4:3 area, widescreen showing out
+        // to the side value; y from -1 to 1), from its origin: a big model can
+        // be partly on screen with its origin off it.
+        std::string screen;
+        if (d.view < missing.projection.size()) {
+            const auto& m = missing.projection[d.view];
+            double c[4];
+            for (int j = 0; j < 4; j++) {
+                c[j] = d.place[0] * m[0 * 4 + j] + d.place[1] * m[1 * 4 + j] + d.place[2] * m[2 * 4 + j] + m[3 * 4 + j];
+            }
+            char buf[96];
+            if (c[3] <= 0) {
+                std::snprintf(buf, sizeof(buf), "; behind the camera");
+            }
+            else {
+                std::snprintf(buf, sizeof(buf), "; screen x %.2f y %.2f (sides %.2f)", c[0] / c[3], c[1] / c[3],
+                    std::max(1.0f, btga::window_widescreen_scale()));
+            }
+            screen = buf;
+        }
+        // A map object (its record starts with its Mtx): the scenery passes'
+        // decisions about it, before and in the gap.
+        std::string game;
+        if (!per_frame(d.mtx) && (!before.passes.empty() || !missing.passes.empty())) {
+            game = "; game:" + frame_decisions(before.passes, d.mtx) + " |" + frame_decisions(missing.passes, d.mtx);
+        }
+        char text[768];
         std::snprintf(text, sizeof(text),
             "%8.2fs frame %llu view %u: %d-frame gap, list %08X mtx %08X at %d,%d,%d, %.0f away; "
-            "other lists there kept %d of %d%s%s",
+            "other lists there kept %d of %d%s%s%s%s",
             missing.seconds, (unsigned long long)missing.number, d.view, gap, d.dl, d.mtx, d.place[0], d.place[1], d.place[2],
-            distance, others_kept, others, extra.empty() ? "" : "; only in the gap:", extra.c_str());
+            distance, others_kept, others, extra.empty() ? "" : "; only in the gap:", extra.c_str(), screen.c_str(), game.c_str());
         line(text);
     }
 }
@@ -327,4 +452,78 @@ namespace btga {
             }
         }
     }
+}
+
+// The scenery pass's notes (round 240). All do nothing unless the log is on.
+namespace btga {
+    bool flicker_logging() {
+        return logging();
+    }
+
+    // The end of the draw queue's walk (func_8007B65C's epilogue): marks the
+    // passes since the last one, in the display list being built.
+    void flicker_scenery_mark(uint8_t* rdram) {
+        if (!logging()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(passes_mutex);
+        bool open = false;
+        for (const Pass& p : passes) {
+            open |= p.mark == 0;
+        }
+        if (!open) {
+            return;
+        }
+        const uint32_t mark = next_mark;
+        next_mark = (next_mark + 1) & 0xFFFFFF;
+        if (next_mark == 0) {
+            next_mark = 1;
+        }
+        for (Pass& p : passes) {
+            if (p.mark == 0) {
+                p.mark = mark;
+            }
+        }
+        const gpr context = (gpr)(int32_t)word(rdram, 0x80114500);
+        const uint32_t head = k0((uint32_t)MEM_W(0xC8, context));
+        MEM_W(0, (gpr)(int32_t)head) = (int32_t)0xE7000000u;
+        MEM_W(4, (gpr)(int32_t)head) = (int32_t)(0xBE000000u | mark);
+        MEM_W(0xC8, context) = (int32_t)(head + 8);
+    }
+
+    void flicker_scenery_note(uint32_t object, uint8_t bits) {
+        if (logging()) {
+            note(object, bits);
+        }
+    }
+}
+
+// func_800AF978's entry: a scenery pass for the view in $a1.
+extern "C" void btga_flicker_scenery_pass(uint8_t* rdram, recomp_context* ctx) {
+    if (!logging()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(passes_mutex);
+    Pass p;
+    p.view = (uint32_t)ctx->r5;
+    passes.push_back(std::move(p));
+    while (passes.size() > kMaxPasses) {
+        passes.pop_front();
+    }
+}
+
+// func_800AF978 before 0x800AFD58: the per-object loop reaches the object in $s0.
+extern "C" void btga_flicker_scenery_visit(uint8_t* rdram, recomp_context* ctx) {
+    btga::flicker_scenery_note((uint32_t)ctx->r16, kVisited);
+}
+
+// func_800AF978 before 0x800AFD90: $v0 is the object's per-view bit.
+extern "C" void btga_flicker_scenery_bit(uint8_t* rdram, recomp_context* ctx) {
+    btga::flicker_scenery_note((uint32_t)ctx->r16, (uint8_t)(kBitChecked | (ctx->r2 != 0 ? kBitSet : 0)));
+}
+
+// func_800AF978 before 0x800AFE44: the object passed (or was kept) and its
+// lights are made; its model is queued next.
+extern "C" void btga_flicker_scenery_queued(uint8_t* rdram, recomp_context* ctx) {
+    btga::flicker_scenery_note((uint32_t)ctx->r16, kQueued);
 }
