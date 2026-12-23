@@ -38,6 +38,11 @@
 // Each pass is matched to its frame by a no-op mark in the display list
 // (G_RDPPIPESYNC with 0xBE in its second word's top byte), written at the
 // end of the draw queue's walk; only with the log on.
+//
+// Round 241: only lists that draw triangles count, and a model drawn with
+// another texture, palette or colour for one to three frames gets a "LOOK"
+// line. Buildings that can be destroyed are drawn by their entity with a pool
+// Mtx, so their lines have no "game:" part.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -94,11 +99,23 @@ namespace {
             (list >= 0x80C00000u && list < 0x80E00000u);
     }
 
+    // What a draw's first triangle is drawn with.
+    struct Look {
+        uint32_t texture = 0;  // the image loaded where the render tile points
+        uint32_t tile = 0;     // its format, size and line (G_SETTILE's first word)
+        uint32_t tlut = 0;     // the palette image loaded last
+        uint32_t palette = 0;  // the tile's palette number (the object's +0x4D & 0xF)
+        uint32_t state[7] = {}; // combiner, othermodes, geometry mode, prim and env colour
+        uint64_t lights = 0;   // the lights' contents
+    };
+
     struct Draw {
         uint32_t view;
         uint32_t dl;
         uint32_t mtx;
         int32_t place[3];
+        bool triangles = false; // a model; else a material, texture or light list
+        Look look;
     };
 
     struct Frame {
@@ -106,6 +123,7 @@ namespace {
         double seconds = 0;
         std::vector<Draw> draws;
         std::unordered_set<uint64_t> keys;                                  // view, list, place
+        std::unordered_map<uint64_t, Look> looks;                            // by that key and its repeat
         std::unordered_map<uint64_t, std::vector<uint32_t>> lists_at;       // view, place -> lists
         std::vector<std::pair<bool, double>> eyes;                           // per view: found, x y z below
         std::vector<std::array<double, 3>> eye_at;
@@ -210,6 +228,15 @@ namespace {
         int view = -1;
         uint32_t modelview = 0;
         size_t modelview_depth = 0;
+        // The state a triangle is drawn with.
+        int drawing = -1;            // the draw being walked
+        size_t drawing_depth = 0;
+        uint32_t image = 0, tlut = 0, texture_tile = 0;
+        uint32_t tile0[8] = {}, tile1[8] = {};
+        std::unordered_map<uint32_t, uint32_t> loaded; // TMEM word -> image
+        uint32_t combine[2] = {}, modes[2] = {}, geometry = 0, prim = 0, env = 0;
+        std::array<uint64_t, 10> lights{};
+        auto mix = [](uint64_t h, uint64_t v) { return (h ^ v) * 1099511628211ull; };
         uint32_t address = k0(root);
         for (int n = 0; n < kMaxCommands; n++) {
             const uint32_t w0 = word(rdram, address), w1 = word(rdram, address + 4);
@@ -247,6 +274,65 @@ namespace {
                     modelview_depth = stack.size();
                 }
             }
+            else if (op == 0x05 || op == 0x06 || op == 0x07) { // triangles
+                if (drawing >= 0 && !frame.draws[drawing].triangles) {
+                    Draw& d = frame.draws[drawing];
+                    d.triangles = true;
+                    const uint32_t t0 = tile0[texture_tile], t1 = tile1[texture_tile];
+                    auto it = loaded.find(t0 & 0x1FF);
+                    d.look.texture = it != loaded.end() ? it->second : 0;
+                    d.look.tile = t0;
+                    d.look.palette = (t1 >> 20) & 0xF;
+                    d.look.tlut = ((t0 >> 21) & 7) == 2 ? tlut : 0; // only a CI tile uses it
+                    // Only what the combiner reads: the rest is left over from the
+                    // draw before and doesn't show.
+                    const uint32_t c0 = combine[0], c1 = combine[1];
+                    const uint32_t colour[8] = { (c0 >> 20) & 15, (c1 >> 28) & 15, (c0 >> 15) & 31, (c1 >> 15) & 7,
+                        (c0 >> 5) & 15, (c1 >> 24) & 15, c0 & 31, (c1 >> 6) & 7 };
+                    const uint32_t alpha[8] = { (c0 >> 12) & 7, (c1 >> 12) & 7, (c0 >> 9) & 7, (c1 >> 9) & 7,
+                        (c1 >> 21) & 7, (c1 >> 3) & 7, (c1 >> 18) & 7, c1 & 7 };
+                    auto reads = [&](uint32_t input, uint32_t input_alpha) {
+                        for (int k = 0; k < 8; k++) {
+                            if (colour[k] == input || alpha[k] == input || (k % 4 == 2 && colour[k] == input_alpha)) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+                    if (!reads(1, 8) && !reads(2, 9)) {
+                        d.look.texture = d.look.tile = d.look.tlut = d.look.palette = 0;
+                    }
+                    const uint32_t state[7] = { combine[0], combine[1], modes[0], modes[1], geometry,
+                        reads(3, 10) ? prim : 0, reads(5, 12) ? env : 0 };
+                    std::copy(std::begin(state), std::end(state), d.look.state);
+                    uint64_t h = 1469598103934665603ull;
+                    for (uint64_t v : lights) {
+                        h = mix(h, v);
+                    }
+                    d.look.lights = (geometry & 0x20000) != 0 ? h : 0; // G_LIGHTING
+                }
+            }
+            else if (op == 0xFD) { image = k0(resolve(w1)); }
+            else if (op == 0xF5) { tile0[(w1 >> 24) & 7] = w0; tile1[(w1 >> 24) & 7] = w1; }
+            else if (op == 0xF3 || op == 0xF4) { loaded[tile0[(w1 >> 24) & 7] & 0x1FF] = image; }
+            else if (op == 0xF0) { tlut = image; }
+            else if (op == 0xD7) { texture_tile = (w0 >> 8) & 7; }
+            else if (op == 0xFC) { combine[0] = w0; combine[1] = w1; }
+            else if (op == 0xE2 || op == 0xE3) { // othermode: only the bits it sets
+                const uint32_t len = (w0 & 0xFF) + 1, shift = 32 - len - ((w0 >> 8) & 0xFF);
+                const uint32_t mask = (len >= 32 ? 0xFFFFFFFFu : ((1u << len) - 1)) << (shift & 31);
+                uint32_t& m = modes[op - 0xE2];
+                m = (m & ~mask) | (w1 & mask);
+            }
+            else if (op == 0xD9) { geometry = (geometry & (w0 & 0xFFFFFF)) | w1; }
+            else if (op == 0xFA) { prim = w1; }
+            else if (op == 0xFB) { env = w1; }
+            else if (op == 0xDC && (w0 & 0xFF) == 0x0A) { // G_MOVEMEM, a light
+                const uint32_t slot = ((w0 >> 8) & 0xFF) * 8 / 24, from = k0(resolve(w1));
+                if (slot < lights.size()) {
+                    lights[slot] = ((uint64_t)word(rdram, from) << 32 | word(rdram, from + 8)) ^ ((uint64_t)word(rdram, from + 4) << 7);
+                }
+            }
             else if (op == 0xE7 && (w1 >> 24) == 0xBE) { // a scenery pass's mark
                 frame.passes.push_back(w1 & 0xFFFFFF);
             }
@@ -255,9 +341,11 @@ namespace {
                 const bool viewport = (w1 >> 24) == 0x01 && (w1 & 0xFFFFFF) < 0x400;
                 if (((w0 >> 16) & 0xFF) == 0) {
                     if (view >= 0 && modelview != 0 && stack.size() == modelview_depth && !viewport && !per_frame(target)) {
-                        Draw d{ (uint32_t)view, target, modelview, {} };
+                        Draw d{ (uint32_t)view, target, modelview, {}, false, {} };
                         translation(rdram, modelview, d.place);
                         frame.draws.push_back(d);
+                        drawing = (int)frame.draws.size() - 1;
+                        drawing_depth = stack.size();
                     }
                     if (stack.size() >= 18) {
                         return false;
@@ -273,6 +361,9 @@ namespace {
                 }
                 address = stack.back();
                 stack.pop_back();
+                if (drawing >= 0 && stack.size() <= drawing_depth) {
+                    drawing = -1;
+                }
                 continue;
             }
             address += 8;
@@ -384,6 +475,74 @@ namespace {
             distance, others_kept, others, extra.empty() ? "" : "; only in the gap:", extra.c_str(), screen.c_str(), game.c_str());
         line(text);
     }
+
+    // Models drawn with another look (texture, palette, mode) for one to three
+    // frames and then with the first one again. Lights change with every
+    // explosion nearby, so those are only counted.
+    void report_looks() {
+        std::unordered_set<uint64_t> seen;
+        int lights = 0;
+        for (const Draw& d : history[0].draws) {
+            uint64_t key = draw_key(d);
+            while (!seen.insert(key).second) {
+                key = key * 1099511628211ull + 1;
+            }
+            auto look = [&](int i) -> const Look* {
+                auto it = history[i].looks.find(key);
+                return it != history[i].looks.end() ? &it->second : nullptr;
+            };
+            auto same = [](const Look& a, const Look& b) {
+                return a.texture == b.texture && a.tile == b.tile && a.tlut == b.tlut && a.palette == b.palette && std::equal(a.state, a.state + 7, b.state);
+            };
+            const Look* now = look(0);
+            const Look* odd = look(1);
+            if (now == nullptr || odd == nullptr) {
+                continue;
+            }
+            if (same(*now, *odd)) {
+                const Look* before = look(2);
+                lights += before != nullptr && before->lights == now->lights && odd->lights != now->lights ? 1 : 0;
+                continue;
+            }
+            for (int n = 1; n <= 3 && n + 1 < frames_kept; n++) {
+                const Look* before = look(n + 1);
+                if (before == nullptr) {
+                    break;
+                }
+                if (!same(*before, *now)) {
+                    continue;
+                }
+                std::string what;
+                char buf[96];
+                auto part = [&](const char* name, uint32_t a, uint32_t b) {
+                    if (a != b) {
+                        std::snprintf(buf, sizeof(buf), " %s %X->%X", name, a, b);
+                        what += buf;
+                    }
+                };
+                part("texture", now->texture, odd->texture);
+                part("tile", now->tile, odd->tile);
+                part("tlut", now->tlut, odd->tlut);
+                part("palette", now->palette, odd->palette);
+                static const char* names[7] = { "combine", "combine2", "modeL", "modeH", "geometry", "prim", "env" };
+                for (int k = 0; k < 7; k++) {
+                    part(names[k], now->state[k], odd->state[k]);
+                }
+                char text[512];
+                std::snprintf(text, sizeof(text), "%8.2fs frame %llu view %u: LOOK for %d frame%s, list %08X mtx %08X at %d,%d,%d:%s",
+                    history[1].seconds, (unsigned long long)history[1].number, d.view, n, n > 1 ? "s" : "", d.dl, d.mtx,
+                    d.place[0], d.place[1], d.place[2], what.c_str());
+                line(text);
+                break;
+            }
+        }
+        if (lights > 0) {
+            char text[128];
+            std::snprintf(text, sizeof(text), "%8.2fs frame %llu: LIGHTS on %d models for 1 frame",
+                history[1].seconds, (unsigned long long)history[1].number, lights);
+            line(text);
+        }
+    }
 }
 
 namespace btga {
@@ -426,9 +585,18 @@ namespace btga {
         }
         frame.number = ++frame_number;
         frame.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        // Only the models: the queue walk also calls material, texture and
+        // light lists there, each only when it changes from the draw before,
+        // so which object they follow depends on the order (round 241).
+        frame.draws.erase(std::remove_if(frame.draws.begin(), frame.draws.end(),
+            [](const Draw& d) { return !d.triangles; }), frame.draws.end());
         for (const Draw& d : frame.draws) {
             frame.keys.insert(draw_key(d));
             frame.lists_at[place_key(d.view, d.place)].push_back(d.dl);
+            uint64_t key = draw_key(d);
+            while (!frame.looks.emplace(key, d.look).second) {
+                key = key * 1099511628211ull + 1; // the same model drawn there again
+            }
         }
         for (int i = kHistory - 1; i > 0; i--) {
             history[i] = std::move(history[i - 1]);
@@ -438,6 +606,7 @@ namespace btga {
         if (frames_kept < 3) {
             return;
         }
+        report_looks();
         std::unordered_set<uint64_t> reported;
         for (const Draw& d : history[0].draws) {
             const uint64_t key = draw_key(d);

@@ -57,6 +57,7 @@
 // objects set a per-view bit at +0x4D, the draw item pool), so in netplay the
 // host's setting is everyone's (src/netplay/settings.cpp); the history below
 // is built from the game's own lists only, the same on every PC.
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -81,6 +82,7 @@ namespace {
         std::vector<uint32_t> last_listed;  // by the occlusion list
         std::vector<uint32_t> last_passed;  // func_800AC538's test
         std::vector<uint32_t> in_list;      // the frame it was last in the list (the game's or held)
+        std::vector<uint32_t> bit_cleared;  // objects whose view bit this pass's first loop cleared
     };
     std::array<ViewHistory, kViews> history;
 }
@@ -152,11 +154,32 @@ extern "C" void btga_scenery_visible_list(uint8_t* rdram, recomp_context* ctx) {
     ctx->r2 = (gpr)(int32_t)count;
 }
 
+// func_800AF978 before 0x800AF9EC, once $s4 holds the view: a new pass.
+extern "C" void btga_scenery_pass_begin(uint8_t* rdram, recomp_context* ctx) {
+    const uint32_t view = (uint32_t)ctx->r20;
+    if (view < kViews) {
+        history[view].bit_cleared.clear();
+    }
+}
+
+// func_800AF978 before 0x800AFA84, only reached for an occluder of kind 2: the
+// first loop clears its bit for this view (+0x4D), and the list sets it again.
+// Kind 2 objects aren't drawn here but by their own entity's draw function
+// (the buildings that can be destroyed: func_800DDF04), when that bit is set.
+extern "C" void btga_scenery_bit_cleared(uint8_t* rdram, recomp_context* ctx) {
+    const uint32_t view = (uint32_t)ctx->r20;
+    if (view < kViews && btga::steady_scenery()) {
+        history[view].bit_cleared.push_back((uint32_t)ctx->r16);
+    }
+}
+
 // func_800AF978 before 0x800AFD60 `beq $v0, $zero`: $v0 is the object's flag
 // 0x80 (+0x4E), which the per-object loop skips (in the common case): those
 // are the occluders, drawn only from the list above. With the option on, one
 // that isn't in this frame's list goes through the loop's test like any
-// other object (round 240); one in the list is still left to it.
+// other object (round 240); one in the list is still left to it. A kind 2
+// object also gets back the view bit the first loop cleared, or the loop would
+// skip it right after this (round 241); the test clears and sets it again.
 extern "C" void btga_scenery_occluder_skip(uint8_t* rdram, recomp_context* ctx) {
     if (ctx->r2 == 0 || !btga::steady_scenery()) {
         return;
@@ -177,6 +200,9 @@ extern "C" void btga_scenery_occluder_skip(uint8_t* rdram, recomp_context* ctx) 
         return;
     }
     ctx->r2 = 0;
+    if (std::binary_search(h.bit_cleared.begin(), h.bit_cleared.end(), object)) {
+        MEM_B(0x4D, ctx->r16) = (int8_t)(MEM_BU(0x4D, ctx->r16) | (1u << (view + 4)));
+    }
 }
 
 // func_800AF978 before 0x800AFDE4: $v0 is func_800AC538's answer for the

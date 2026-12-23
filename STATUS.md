@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 240)
+## Overview (as of round 241)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,47 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-23, round 241: buildings that can be destroyed (issue 7)
+
+**Owner (Windows, round 240's build, Map Edge):** a couple of buildings still
+do it, but not as bad; a flicker log attached.
+
+**Found:** the buildings that can be destroyed (object kind 2) aren't drawn by
+the scenery pass but by their own entity (type 0xC, func_800DDF04), when the
+view's bit in the object's +0x4D is set. The pass's first loop clears that
+bit for an occluder (0x800AFA84), and only being listed set it again. Round
+240 sends an unlisted occluder through the per-object loop, but that loop
+skips objects whose bit is clear, so it did nothing for these: they went
+missing whenever the 4-frame hold ran out just before they were listed
+again. 65 of Parliament's 67 such buildings are occluders. In the owner's
+log they are the 23-piece models with a pool Mtx, at places on the map's
+144-unit grid (3960,3,5472 twice, one of them mid-screen); round 240 took
+all of that log's whole-object drops to be off screen, which was wrong.
+
+**Changed** (Steady Distant Scenery on; off is the game's own):
+- `src/game/steady_scenery.cpp`: the pass notes the objects whose bit its
+  first loop cleared, and an unlisted one gets it back before the
+  per-object test, which then clears or sets it by the view and distance.
+- `src/game/draw_limits.cpp`: the larger draw queue and display-list buffer
+  are also used at Original with the option on. One player at Original
+  reached 42648 of the game's 44512 bytes; past that, draws are dropped.
+
+**Checked here** (Parliament, the scripted drive, about a minute each,
+temporary probe comparing both ways in the same run): Map Edge, these
+buildings had 4 gaps of 1-3 frames the old way and none now; Original, none
+either way. Peaks: 3607 items and 159 lists at Map Edge, 1728 and 142 at
+Original. Split screen not run.
+
+**The log's model swaps** ("kept 1 of 1; only in the gap: 804DBEC8") weren't
+swaps: the queue walk calls each texture group's setup list before the next
+matrix load, so the log put it at the object drawn before. The log now
+keeps only lists that draw triangles, and adds LOOK lines for a model drawn
+with another texture, palette or colour for 1-3 frames, and LIGHTS counts.
+
+**Ruled out here:** a palette left over from the draw before (0 of 2 million
+draws); overlapping walls changing draw order (none of 121 pairs facing the
+same way, 2129 frames).
 
 ## 2026-12-23, round 240: occluders drawn only while nearest (issue 7)
 

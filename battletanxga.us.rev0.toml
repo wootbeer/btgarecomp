@@ -2420,3 +2420,20 @@ before_vram = 0x800AFE44
 text = """
     { extern void btga_flicker_scenery_queued(uint8_t *rdram, recomp_context *ctx); btga_flicker_scenery_queued(rdram, ctx); }
 """
+
+# Round 241 (src/game/steady_scenery.cpp): buildings that can be destroyed are
+# drawn by their entity (func_800DDF04) when their view bit is set; the first
+# loop clears an occluder's, and the second test above needs it back.
+[[patches.hook]]
+func = "func_800AF978"
+before_vram = 0x800AF9EC
+text = """
+    { extern void btga_scenery_pass_begin(uint8_t *rdram, recomp_context *ctx); btga_scenery_pass_begin(rdram, ctx); }
+"""
+
+[[patches.hook]]
+func = "func_800AF978"
+before_vram = 0x800AFA84
+text = """
+    { extern void btga_scenery_bit_cleared(uint8_t *rdram, recomp_context *ctx); btga_scenery_bit_cleared(rdram, ctx); }
+"""
