@@ -16,7 +16,9 @@
 // draw distance is above Original, the cut-off becomes 0x30000 and the item
 // pool moves to 0x80C00000 with room for 0x2000 items. The choice is latched
 // once a frame at the pool reset (func_8007B03C), so one frame never mixes the
-// two pools. At Original the game keeps its own limits.
+// two pools. At Original the game keeps its own limits, unless Steady Distant
+// Scenery is on: it draws what the game's occlusion test would have hidden
+// (round 241), and a split screen queues that once per view.
 //
 // Round 120 had moved these buffers for distant flicker that turned out to be
 // RT64's (round 122), and round 121 reverted it.
@@ -57,7 +59,7 @@ extern "C" void btga_dl_buffer_base(uint8_t* rdram, recomp_context* ctx) {
 
 // func_8007B03C's entry: the frame's pools are emptied.
 extern "C" void btga_draw_limits_frame(uint8_t* rdram, recomp_context* ctx) {
-    extended_frame = btga::draw_distance_level() > 0;
+    extended_frame = btga::draw_distance_level() > 0 || btga::steady_scenery();
 }
 
 // func_8007B65C before 0x8007B6E8 and func_8007B8EC before 0x8007B984: $v0 is
