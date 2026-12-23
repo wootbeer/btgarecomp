@@ -101,6 +101,11 @@ namespace btga {
     // Testing (src/game/flicker_log.cpp, BTGA_FLICKER_LOG=<file>): each frame
     // on its way to the renderer, models that drop out for a frame or two.
     void flicker_log_frame(uint8_t* rdram, uint32_t root);
+    // Round 240: the scenery pass's decisions for the flicker log.
+    bool flicker_logging();
+    void flicker_scenery_mark(uint8_t* rdram);
+    void flicker_scenery_note(uint32_t object, uint8_t bits);
+    constexpr uint8_t kFlickerListed = 0x01, kFlickerListHeld = 0x02, kFlickerPassed = 0x20, kFlickerHeld = 0x40;
     // Puts the sky in the frames on their way to the renderer.
     std::unique_ptr<ultramodern::renderer::RendererContext> wrap_sky_renderer(
         uint8_t* rdram, std::unique_ptr<ultramodern::renderer::RendererContext> inner);

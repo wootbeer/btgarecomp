@@ -35,6 +35,8 @@
 
 #include "recomp.h"
 
+#include "btga_config.h"
+
 namespace {
     constexpr uint32_t kGfxContextPtr = 0x80114500; // -> struct with the main DL head at +0xC8
     constexpr uint32_t kIdAuto = 0xFFFFFFFFu;        // G_EX_ID_AUTO
@@ -498,6 +500,7 @@ extern "C" void btga_interp_matrix_load(uint8_t* rdram, recomp_context* ctx) {
 // func_8007B65C's epilogue (0x8007B8B8): back to automatic matching for whatever is
 // drawn next.
 extern "C" void btga_interp_queue_end(uint8_t* rdram, recomp_context*) {
+    btga::flicker_scenery_mark(rdram); // the flicker log's mark (only with the log on)
     if (group_pushed) {
         write_cmd(rdram, 0x6400000Du, 1u); // gEXPopMatrixGroup(G_MTX_MODELVIEW)
         group_pushed = false;
