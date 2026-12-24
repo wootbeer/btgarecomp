@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -417,7 +418,13 @@ void btga::netplay::upnp::close_now() {
     if (!take_mapping(control, type, port)) {
         return;
     }
-    if (delete_mapping(control, type, port)) {
+    // Two seconds at most, so a router that's gone can't hold up quitting.
+    std::promise<bool> done;
+    std::future<bool> deleted = done.get_future();
+    std::thread([control, type, port, done = std::move(done)]() mutable {
+        done.set_value(delete_mapping(control, type, port));
+    }).detach();
+    if (deleted.wait_for(std::chrono::seconds(2)) == std::future_status::ready && deleted.get()) {
         std::fprintf(stderr, "[NET] UPnP: UDP port %u no longer forwarded\n", (unsigned)port);
     }
     else {
