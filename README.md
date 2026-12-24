@@ -12,10 +12,10 @@ with [RT64](https://github.com/rt64/rt64) for rendering.
 Unofficial, and not affiliated with the rights holders. **No game data is
 included.** You need your own dump of the game to build or play this.  
 
-Early Android build is now posted. Optimized for retro handhelds but will work with touch.
+Early Android build is now posted, with netplay. Optimized for retro handhelds but will work with touch.
   
 ## Features  
-- **Netplay**: online play for up to 4 players with join codes, public games, chat and each player's own full-screen view  
+- **Netplay** on PC and Android, with cross-play between them: up to 4 players, join codes, public games, chat and each player's own full-screen view  
 - **Local multiplayer** for up to 4 players, with controllers or keyboard and mouse  
 - **Widescreen**, higher resolutions and anti-aliasing  
 - **Higher framerates** (interpolated), plus Lossless Scaling frame generation if you own it  
@@ -37,6 +37,13 @@ New installs are portable: settings, saves and mods stay in the game's folder (p
   
 ## Command Line  
 Start straight into the game, load a ROM or change any setting from a shortcut or frontend. See [COMMAND_LINE.md](COMMAND_LINE.md).  
+  
+## Netplay  
+Play online on PC, Android or a mix of both, up to 4 players.  
+- **Host**: open Netplay from the launcher, press Host and share the join code. Turn Public on to show your game in the public list.  
+- **Join**: enter the host's code, or pick a game from the public list.  
+- Everyone needs the same version of the game.  
+- The host's game settings are used for everyone. Mods, texture packs and sound packs are off during online games.  
   
 ## Building  
 See [BUILDING.md](BUILDING.md).
