@@ -40,7 +40,7 @@ Start straight into the game, load a ROM or change any setting from a shortcut o
   
 ## Netplay  
 Play online on PC, Android or a mix of both, up to 4 players.  
-- **Host**: open Netplay from the launcher, press Host and share the join code. Turn Public on to show your game in the public list.  
+- **Host**: open Netplay from the launcher, press Host and share the join code. To show your game in the public list, turn Public on before you press Host.  
 - **Join**: enter the host's code, or pick a game from the public list.  
 - Everyone needs the same version of the game.  
 - The host's game settings are used for everyone. Mods, texture packs and sound packs are off during online games.  
