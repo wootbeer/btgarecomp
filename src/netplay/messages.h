@@ -2,8 +2,10 @@
 #define __BTGA_NETPLAY_MESSAGES_H__
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // What netplay tells the players: a line over the game for a while
 // (online_menu.cpp), and the chat (chat.cpp).
@@ -32,6 +34,18 @@ namespace btga::netplay {
     void chat_add_line(int port, std::string_view text);
     // Each controller sweep.
     void chat_tick();
+    // The menu's Netplay tab (online_menu.cpp) shows the chat while it's up:
+    // every line kept (the box over the game shows none then), and a line to
+    // send from. `version` changes as lines are added.
+    std::vector<std::string> chat_history(uint64_t& version);
+    uint64_t chat_history_version();
+    // Sends a message as Enter in the chat line does: false if it can't go
+    // yet (too many lately), so what was typed should stay.
+    bool chat_send_message(std::string_view text);
+    // The tab's line has the focus: Enter sends from it (chat_take_panel_send,
+    // at the panel's update) instead of going to the menu.
+    void chat_set_panel_focused(bool focused);
+    bool chat_take_panel_send();
     // Printable ASCII only (no line breaks, markup is shown as text), at most
     // kChatMaxLength, trimmed.
     std::string chat_sanitize(std::string_view text);

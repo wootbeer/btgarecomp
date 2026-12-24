@@ -96,6 +96,10 @@ namespace {
     constexpr int kResend = 16;              // sweeps repeated in each packet
     constexpr uint32_t kHashEvery = 120;
     constexpr auto kTimeout = std::chrono::seconds(20);
+    // In the lobby: a player nothing came from for kQuiet isn't started with
+    // (players ping every 100 ms there), and for kGone is taken off.
+    constexpr auto kQuiet = std::chrono::seconds(3);
+    constexpr auto kGone = std::chrono::seconds(10);
     constexpr double kSweepMs = 1000.0 / 30.0; // the game reads the controllers at about 30 a second
     constexpr double kMarginMs = 8.0;
     constexpr uint32_t kMaxDelay = 8;
@@ -167,6 +171,9 @@ namespace {
     std::string version_label;  // "0.1.7 (1a2b3c4)", told to a player on another one
     std::string version_note;   // the host: someone on another version tried to join
     bool reported_version = false;
+    std::string lobby_note;     // the host: who left the lobby
+    std::chrono::steady_clock::time_point lobby_note_until;
+    std::atomic<bool> in_background{ false }; // Android: the app isn't in front
     int local = 0;
     int player_count = 2;           // how many play (ports 0 to players - 1)
     int env_players = 0;       // BTGA_NETPLAYERS's host: start once this many are in
@@ -217,6 +224,9 @@ namespace {
     std::shared_ptr<Asking> listing; // the public games being asked for
     std::vector<btga::netplay::PublicGame> public_list;
     btga::netplay::ListState list_state = btga::netplay::ListState::Idle;
+    btga::netplay::Listed listed_state = btga::netplay::Listed::Off; // the host's game in it
+    std::string listed_code;       // the code listed_state is about
+    std::chrono::steady_clock::time_point listed_asked;
     std::string code;              // the host's, once got
     std::string code_token;        // the host's, to ask who joined and to close it
     std::string code_note;         // the host: how getting a code went
@@ -346,9 +356,21 @@ namespace {
         return packet;
     }
 
-    // The host: a joiner counts as ready once it has accepted the settings.
+    bool peer_answering(const Peer& peer) {
+        return std::chrono::steady_clock::now() - peer.last_heard < kQuiet;
+    }
+
+    // The host: a joiner counts as ready once it has accepted the settings,
+    // while it still answers.
     bool peer_ready(const Peer& peer) {
-        return peer.ready;
+        return peer.ready && peer_answering(peer);
+    }
+
+    // The host: a player left the lobby, said on its screen for a while.
+    void note_gone(int port, const Peer& peer, bool quit) {
+        lobby_note = (peer.nickname.empty() ? "Player " + std::to_string(port + 1) : peer.nickname) +
+            (quit ? " left." : " stopped answering, so they were taken off.");
+        lobby_note_until = std::chrono::steady_clock::now() + std::chrono::seconds(12);
     }
 
     // The host, at the start: each port's nickname, for the Start.
@@ -1119,7 +1141,12 @@ namespace {
             return;
         }
         if (port < 0) {
-            return; // only players who have said Hello
+            // Only players who have said Hello. One taken off for not
+            // answering, back now, is told rather than left waiting.
+            if (lobby == btga::netplay::Lobby::Waiting && !enabled && (packet.type == Ping || packet.type == Ready)) {
+                send_control(Leave, &from, from_len);
+            }
+            return;
         }
         Peer& peer = peers[port];
         peer.last_heard = std::chrono::steady_clock::now();
@@ -1149,6 +1176,7 @@ namespace {
         case Leave:
             if (lobby == btga::netplay::Lobby::Waiting && !enabled) {
                 net_log("player %d left", port + 1);
+                note_gone(port, peer, true);
                 peer = Peer{};
             }
             else if (port < player_count) {
@@ -1248,7 +1276,7 @@ namespace {
             }
             else {
                 lobby = btga::netplay::Lobby::Failed;
-                lobby_error = accepted ? "The host started without you, or stopped hosting." : "The host stopped hosting.";
+                lobby_error = accepted ? "The host started without you, stopped hosting, or lost touch with you. Join again if they're still waiting." : "The host stopped hosting.";
             }
             return;
         case Ping:
@@ -1702,8 +1730,9 @@ namespace {
             if (!peer.used) {
                 continue;
             }
-            if (now - peer.last_heard > std::chrono::seconds(10)) {
+            if (now - peer.last_heard > kGone) {
                 net_log("player %d stopped answering", port + 1);
+                note_gone(port, peer, false);
                 peer = Peer{};
                 continue;
             }
@@ -1717,6 +1746,11 @@ namespace {
     void poll_joiner_lobby(std::chrono::steady_clock::time_point now) {
         if (welcomed && now - peers[0].last_ping >= std::chrono::milliseconds(100)) {
             send_ping(peers[0]); // timing the connection while the settings are read
+        }
+        if (lobby == btga::netplay::Lobby::Found && now - peers[0].last_heard > kGone) {
+            lobby = btga::netplay::Lobby::Failed;
+            lobby_error = "The host stopped answering.";
+            return;
         }
         if (lobby == btga::netplay::Lobby::Waiting && !accepted) {
             if (now - last_hello >= std::chrono::milliseconds(100)) {
@@ -1758,6 +1792,11 @@ btga::netplay::Lobby btga::netplay::poll_lobby() {
     if (stunning()) {
         return lobby;
     }
+    // A joiner whose app isn't in front may never be back: quiet meanwhile.
+    // (A host may be sending its code to someone: it goes on.)
+    if (local != 0 && in_background.load()) {
+        return lobby;
+    }
     if (!take_matchmaker_answer()) {
         return lobby;
     }
@@ -1779,7 +1818,7 @@ std::vector<btga::netplay::LobbyPlayer> btga::netplay::lobby_players() {
     }
     for (int port = 1; port < kMaxPlayers; port++) {
         if (peers[port].used) {
-            list.push_back({ port, peer_ready(peers[port]), peers[port].nickname });
+            list.push_back({ port, peer_ready(peers[port]), peer_answering(peers[port]), peers[port].nickname });
         }
     }
     return list;
@@ -1817,11 +1856,53 @@ std::string btga::netplay::version_note_text() {
     return version_note;
 }
 
+std::string btga::netplay::lobby_note_text() {
+    return std::chrono::steady_clock::now() < lobby_note_until ? lobby_note : "";
+}
+
+void btga::netplay::set_in_background(bool background) {
+    in_background.store(background);
+}
+
+// Asked of the same list everyone sees, every 15 seconds while hosting (the
+// service takes only so many new public games from one address, and doesn't
+// say when it leaves one out).
+btga::netplay::Listed btga::netplay::listed() {
+    if (!host_public || local != 0 || lobby != Lobby::Waiting || code.empty()) {
+        listed_state = Listed::Off;
+        listed_code.clear();
+        return host_public && local == 0 && lobby == Lobby::Waiting && getting != nullptr ? Listed::Checking : Listed::Off;
+    }
+    auto now = std::chrono::steady_clock::now();
+    if (listed_code != code) {
+        listed_code = code;
+        listed_state = Listed::Checking;
+        listed_asked = now - std::chrono::seconds(13); // in 2 seconds
+        listing = nullptr; // one asked for before hosting
+    }
+    if (listing == nullptr && now - listed_asked >= std::chrono::seconds(15)) {
+        refresh_public_games();
+        listed_asked = now;
+    }
+    bool asked = listing != nullptr;
+    std::vector<PublicGame> games;
+    ListState state = public_games(games);
+    if (asked && listing == nullptr && state == ListState::Done) {
+        bool there = std::any_of(games.begin(), games.end(), [](const PublicGame& g) { return g.code == code; });
+        // A long list shows only its newest 20: not there says nothing.
+        listed_state = there ? Listed::Yes : games.size() >= 20 ? Listed::Checking : Listed::No;
+    }
+    return listed_state;
+}
+
 std::string btga::netplay::host_settings_text() {
     return btga::netplay::describe_settings(welcome_settings);
 }
 
 void btga::netplay::accept() {
+    if (lobby != Lobby::Found) {
+        return; // the host went away while its settings were being read
+    }
     accepted = true;
     last_ready = std::chrono::steady_clock::now();
     lobby = Lobby::Waiting; // for the host's Start
@@ -1859,6 +1940,7 @@ void btga::netplay::cancel() {
     welcomed = accepted = reported_version = typed_address = false;
     welcome_delay = 0;
     version_note.clear();
+    lobby_note.clear();
     {
         std::lock_guard lock{ round_trip_mutex };
         for (Peer& peer : peers) {
@@ -2006,7 +2088,37 @@ bool btga::netplay::screen_held() {
 }
 
 void btga::netplay::shutdown() {
-    if (!enabled || sock == kNoSocket) {
+    // In the lobby: whoever is waiting on this player is told, and the join
+    // code goes (with its place in the public list), rather than each finding
+    // out by itself later.
+    if (!enabled) {
+        if (lobby == Lobby::Idle) {
+            return;
+        }
+        while (stunning()) { // the socket is that thread's; a second and a half at most
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (sock != kNoSocket) {
+            for (int i = 0; i < 3; i++) {
+                for (int port = 0; port < kMaxPlayers; port++) {
+                    if (peers[port].used && port != local) {
+                        send_control(Leave, peers[port]);
+                    }
+                }
+            }
+        }
+        if (!code.empty()) {
+            std::string answer;
+            btga::netplay::http::get(matchmaker() + "/close?code=" + code + "&token=" + btga::netplay::http::escape(code_token), answer, 2);
+            code.clear();
+            code_token.clear();
+        }
+        if (local == 0) {
+            btga::netplay::upnp::close_now();
+        }
+        return;
+    }
+    if (sock == kNoSocket) {
         return;
     }
     for (int i = 0; i < 3; i++) {
@@ -2015,6 +2127,11 @@ void btga::netplay::shutdown() {
                 send_control(Leave, peers[port]);
             }
         }
+    }
+    // The host's port forward off the router (left there, it stops another
+    // PC or phone on the same network hosting on that port for hours).
+    if (local == 0) {
+        btga::netplay::upnp::close_now();
     }
 }
 
@@ -2151,6 +2268,17 @@ void btga::netplay::exchange(const PortRead& local_read, PortRead out[4]) {
             btga::netplay::show_message("Waiting for player " + std::to_string(missing + 1) + "...", 0);
             waiting_shown = true;
             holding_screen = true;
+        }
+        // The host, after a while: how long before the game goes on without
+        // them (they may have closed theirs as it started).
+        if (waiting_shown && local == 0 && lobby != Lobby::Waiting && now - started > std::chrono::seconds(8)) {
+            int left = (int)std::chrono::duration_cast<std::chrono::seconds>(limit - (now - started)).count() + 1;
+            static int left_shown = -1;
+            if (left != left_shown) {
+                left_shown = left;
+                btga::netplay::show_message("Waiting for " + btga::netplay::player_name(missing) + "...\nIf they don't come back, the game goes on "
+                    "without them in " + std::to_string(left) + (left == 1 ? " second." : " seconds."), 0);
+            }
         }
         // The game's frames stop while it waits; the screen is shown again
         // so the message is seen.

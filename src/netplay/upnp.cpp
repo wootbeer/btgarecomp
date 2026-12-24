@@ -378,27 +378,51 @@ void btga::netplay::upnp::open(uint16_t port, const std::string& local_ip) {
     }).detach();
 }
 
-void btga::netplay::upnp::close() {
-    std::string control, type;
-    uint16_t port;
-    {
+namespace {
+    // The mapping there is, taken out of the state: false if none.
+    bool take_mapping(std::string& control, std::string& type, uint16_t& port) {
         std::lock_guard lock{ mutex };
         ++generation;
         status_text.clear();
         if (!mapped) {
-            return;
+            return false;
         }
         mapped = false;
         control = control_url;
         type = service_type;
         port = mapped_port;
+        return true;
     }
-    std::thread([control, type, port] {
+
+    bool delete_mapping(const std::string& control, const std::string& type, uint16_t port) {
         std::string answer;
-        soap(control, type, "DeletePortMapping",
+        return soap(control, type, "DeletePortMapping",
             "<NewRemoteHost></NewRemoteHost><NewExternalPort>" + std::to_string(port) + "</NewExternalPort><NewProtocol>UDP</NewProtocol>",
             answer);
-    }).detach();
+    }
+}
+
+void btga::netplay::upnp::close() {
+    std::string control, type;
+    uint16_t port;
+    if (!take_mapping(control, type, port)) {
+        return;
+    }
+    std::thread([control, type, port] { delete_mapping(control, type, port); }).detach();
+}
+
+void btga::netplay::upnp::close_now() {
+    std::string control, type;
+    uint16_t port;
+    if (!take_mapping(control, type, port)) {
+        return;
+    }
+    if (delete_mapping(control, type, port)) {
+        std::fprintf(stderr, "[NET] UPnP: UDP port %u no longer forwarded\n", (unsigned)port);
+    }
+    else {
+        std::fprintf(stderr, "[NET] UPnP: the router didn't take UDP port %u's forward off (it lapses by itself)\n", (unsigned)port);
+    }
 }
 
 std::string btga::netplay::upnp::status() {

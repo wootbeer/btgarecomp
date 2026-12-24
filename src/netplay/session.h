@@ -59,13 +59,22 @@ namespace btga::netplay {
     Lobby poll_lobby();
     struct LobbyPlayer {
         int port;
-        bool ready;
+        bool ready;     // has accepted the settings, and still answers
+        bool answering; // something came from them lately
         std::string name;
     };
     std::vector<LobbyPlayer> lobby_players();
     bool host_start();
     std::string lobby_error_text();
     std::string version_note_text();
+    // The host: a player who has just left the lobby, for a while ("" none).
+    std::string lobby_note_text();
+    // The host's game in the public list, as the service's list says.
+    enum class Listed { Off, Checking, Yes, No };
+    Listed listed();
+    // The app is in the background (Android): a joiner in a lobby stops
+    // answering, so the host doesn't wait for someone who's gone.
+    void set_in_background(bool background);
     std::string host_settings_text();
     void accept();
     void cancel();
@@ -73,7 +82,8 @@ namespace btga::netplay {
     // The game is waiting for another player's input: the screen is shown
     // again as it was, with the message over it.
     bool screen_held();
-    // Quitting: tells the others, who play on without this player.
+    // Quitting: tells the others, who play on without this player (in the
+    // lobby: the host, or everyone waiting on this one).
     void shutdown();
     struct Player {
         int port;
