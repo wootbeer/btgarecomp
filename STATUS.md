@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 244)
+## Overview (as of round 245)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,32 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-24, round 245: getting 0.1.14 ready
+
+Version 0.1.14 (`version_string`), not released: `main` and the tag wait for
+the owner. The Android branch gets the same version (versionCode 6).
+
+**Quick check of everything since 0.1.13:**
+- Fixed: quitting while hosting waits two seconds at most for the router
+  (round 243 set no limit on connecting to one that's gone).
+- The Netplay screen says "PCs or phones".
+- Tested on Linux: a joiner on the settings prompt for 14 seconds still joins
+  (round 243's 10 second limit is for a silent host), a two-player level with
+  both pressing buttons, no desync; quitting from the lobby and from a match
+  with the router and join code server frozen (4 to 6 seconds). The Worker's
+  tests pass, and the deployed one needs no update.
+
+**Release scan:** no temporary probes; the testing switches kept are off
+unless their environment variable is set (new: `BTGA_FLICKER_LOG`,
+`BTGA_SKY_LOG`, `BTGA_NEAR_PLANE`). No ROM, ROM-derived or Lossless Scaling
+files tracked. New lib patches since 0.1.13: N64ModernRuntime 0005 and 0006
+(0002 changed), RecompFrontend 0024.
+
+**New since 0.1.13:** Android netplay with PCs (round 233), Sky setting and
+custom sky images (234 on), destructible buildings no longer flicker (to 241),
+chat in the menu and the lobby fixes (243), texture packs and mods kept on
+after netplay (244), DS4Windows crash fix (232), About (231).
 
 ## 2026-12-24, round 244: texture packs load; netplay keeps the mods turned on
 

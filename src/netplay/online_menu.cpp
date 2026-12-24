@@ -333,7 +333,7 @@ namespace {
         if (!lan.empty()) {
             text += "Same network: join " + lan + ":" + port_text + "\n";
         }
-        text += "Over the internet without the code: your public IP, UDP port " + port_text + " forwarded to this PC\n";
+        text += "Over the internet without the code: your public IP, UDP port " + port_text + " forwarded to this device\n";
         text += "Input delay: " + (delay_choice == 0 ? std::string("Auto (from the pings when you start)") : delay_text(delay_choice)) + "\n";
         text += "Settings for everyone: " + settings_line(btga::netplay::describe_settings(btga::netplay::own_settings()));
         return text;
@@ -483,7 +483,7 @@ namespace {
         nickname_input->set_text(nickname_text);
         nickname_input->add_text_changed_callback([](const std::string& text) { nickname_text = text; });
         text_label(context, name_row,
-            "2 to 4 players on their own PCs, by the host's game settings, each with their own controls. "
+            "2 to 4 players on their own PCs or phones, by the host's game settings, each with their own controls. "
             "Online, sound packs and other mods are off and nobody saves.",
             kSmallSize, theme::color::TextDim);
 
