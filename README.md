@@ -12,10 +12,10 @@ with [RT64](https://github.com/rt64/rt64) for rendering.
 Unofficial, and not affiliated with the rights holders. **No game data is
 included.** You need your own dump of the game to build or play this.  
 
-Early Android build is now posted. Optimized for retro handhelds but will work with touch.
+Early Android build is now posted, with netplay. Optimized for retro handhelds but will work with touch.
   
 ## Features  
-- **Netplay**: online play for up to 4 players with join codes, public games, chat and each player's own full-screen view  
+- **Netplay** on PC and Android, with cross-play between them: up to 4 players, join codes, public games, chat and each player's own full-screen view  
 - **Local multiplayer** for up to 4 players, with controllers or keyboard and mouse  
 - **Widescreen**, higher resolutions and anti-aliasing  
 - **Higher framerates** (interpolated), plus Lossless Scaling frame generation if you own it  
@@ -43,6 +43,13 @@ Start straight into the game, load a ROM or change any setting from a shortcut o
 Download the APK from Releases and install it (allow installs from unknown apps).  
 Needs Android 9 or newer, 64-bit, with Vulkan.  
 Touch controls show during a match and hide while a gamepad is in use; touch the screen to bring them back. Change their size, opacity, and joystick or D-pad in Settings > Touch Controls.  
+  
+## Netplay  
+Play online on PC, Android or a mix of both, up to 4 players.  
+- **Host**: open Netplay from the launcher, press Host and share the join code. To show your game in the public list, turn Public on before you press Host.  
+- **Join**: enter the host's code, or pick a game from the public list.  
+- Everyone needs the same version of the game.  
+- The host's game settings are used for everyone. Mods, texture packs and sound packs are off during online games.  
   
 ## Building  
 See [BUILDING.md](BUILDING.md). For Android, see [android/README.md](android/README.md).
