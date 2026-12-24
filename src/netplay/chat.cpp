@@ -9,6 +9,8 @@
 // pastes; on a controller the Chat button again sends and B is Escape.
 // Messages go through the host (session.cpp); each PC allows ten in any 30
 // seconds, and every PC drops more than twelve of a player's in 30 seconds.
+// The menu's Netplay tab has the whole chat and a line to send from
+// (online_menu.cpp's ChatPanel); the box hides while the menu is up.
 // Text is printable ASCII only, at most kChatMaxLength, and shown as text
 // (recompui escapes it), never as markup.
 // On Android (from the Rage Wars port's): the CHAT button on the screen
@@ -21,6 +23,7 @@
 // also Start (chat_held_buttons).
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -75,13 +78,21 @@ namespace {
     };
 
     std::mutex chat_mutex;
+    // recompinput::game_input_disabled() as chat_tick last saw it. Whatever
+    // has chat_mutex goes by this, never by the call itself: that takes the
+    // UI's lock, and the menu's Chat panel takes chat_mutex with the UI's
+    // held (and on Android the CHAT button asks from the system's UI thread).
+    std::atomic<bool> ui_busy_seen{ true };
     // Where it can open (chat_set_where): 0 nowhere, 1 the game's menu
     // screens and the host's pause menu (not by Enter), 2 a match.
     std::atomic<int> allowed{ 1 };
     bool open = false;
-    bool swallow_open_text = false; // the letter key that opened it, still to come as text
+    SDL_Scancode opened_by = SDL_SCANCODE_UNKNOWN; // while held: its text (a letter key's) isn't typed
     std::string draft;
     std::deque<Line> lines;
+    uint64_t lines_version = 0; // counts the lines added, for the menu's Chat panel
+    std::atomic<bool> panel_focused{ false }; // the panel's line has the focus,
+    std::atomic<bool> panel_send{ false };    // and Enter was pressed in it
     std::deque<clock::time_point> sent; // this PC's, for the rate limit
     std::vector<SDL_Scancode> taken_keys; // the chat's, until let go
     std::vector<uint8_t> taken_buttons;   // the same for controller buttons
@@ -131,14 +142,15 @@ namespace {
         }
         std::string who = port >= 0 ? btga::netplay::player_name(port) : "";
         lines.push_back(Line{ port, std::move(who), std::move(text), clock::now() });
-        while (lines.size() > 50) {
+        while (lines.size() > 200) {
             lines.pop_front();
         }
+        lines_version++;
     }
 
-    void open_chat(bool by_letter_key, bool by_controller) {
+    void open_chat(SDL_Scancode by_key, bool by_controller) {
         open = true;
-        swallow_open_text = by_letter_key;
+        opened_by = by_key;
         SDL_StartTextInput();
         // Steam's on-screen keyboard (Steam Deck, Big Picture), when Steam
         // started the game.
@@ -149,7 +161,7 @@ namespace {
 
     void close_chat() {
         open = false;
-        swallow_open_text = false;
+        opened_by = SDL_SCANCODE_UNKNOWN;
 #if defined(__ANDROID__)
         // The on-screen keyboard goes with it (on a desktop text input stays
         // on for the keyboards; on Android it's the keyboard shown).
@@ -167,12 +179,12 @@ namespace {
         }
     }
 
-    void send() {
-        const std::string text = btga::netplay::chat_sanitize(draft);
+    // A message from this PC: false if it can't go yet (too many lately),
+    // so what was typed stays.
+    bool send_text_locked(std::string_view typed) {
+        const std::string text = btga::netplay::chat_sanitize(typed);
         if (text.empty()) {
-            draft.clear();
-            close_chat();
-            return;
+            return true;
         }
         const clock::time_point now = clock::now();
         while (!sent.empty() && now - sent.front() >= kRateWindow) {
@@ -181,7 +193,7 @@ namespace {
         if (sent.size() >= kRateCount) {
             const auto wait = std::chrono::duration_cast<std::chrono::seconds>(kRateWindow - (now - sent.front())).count() + 1;
             add_line_locked(-1, "Too many messages. Wait " + std::to_string(wait) + (wait == 1 ? " second." : " seconds."));
-            return; // still open, with what was typed
+            return false;
         }
         if (!btga::netplay::send_chat(text)) {
             add_line_locked(-1, "Nobody to send it to.");
@@ -189,6 +201,13 @@ namespace {
         else {
             sent.push_back(now);
             add_line_locked(btga::netplay::local_port(), text);
+        }
+        return true;
+    }
+
+    void send() {
+        if (!send_text_locked(draft)) {
+            return; // still open, with what was typed
         }
         draft.clear();
         close_chat();
@@ -208,9 +227,18 @@ namespace {
     // What the chat takes from SDL's queue (0: dropped, the game and menus
     // don't see it). Runs where events are pumped.
     int SDLCALL filter_events(void*, SDL_Event* event) {
+        // Android: the app goes behind another, or comes back.
+        if (event->type == SDL_APP_WILLENTERBACKGROUND || event->type == SDL_APP_DIDENTERFOREGROUND) {
+            btga::netplay::set_in_background(event->type == SDL_APP_WILLENTERBACKGROUND);
+            return 1;
+        }
+        const bool ui_busy = ui_busy_seen.load();
         std::lock_guard lock{ chat_mutex };
         if (event->type == SDL_KEYUP) {
             taken_keys.erase(std::remove(taken_keys.begin(), taken_keys.end(), event->key.keysym.scancode), taken_keys.end());
+            if (event->key.keysym.scancode == opened_by) {
+                opened_by = SDL_SCANCODE_UNKNOWN;
+            }
         }
         if (event->type == SDL_CONTROLLERBUTTONUP) {
             taken_buttons.erase(std::remove(taken_buttons.begin(), taken_buttons.end(), event->cbutton.button), taken_buttons.end());
@@ -218,6 +246,16 @@ namespace {
         if (!btga::netplay::active()) {
             open = false;
             return 1;
+        }
+        // Enter in the menu's Chat panel sends what's typed there (the panel
+        // sends it at its next update), and goes no further.
+        if (panel_focused.load() && event->type == SDL_KEYDOWN &&
+            (event->key.keysym.scancode == SDL_SCANCODE_RETURN || event->key.keysym.scancode == SDL_SCANCODE_KP_ENTER)) {
+            take_key(event->key.keysym.scancode);
+            if (event->key.repeat == 0) {
+                panel_send.store(true);
+            }
+            return 0;
         }
         // Nowhere (unused for now): the keys are the game's. A line still open
         // closes (what's typed is kept), and the key that found it so goes
@@ -240,7 +278,7 @@ namespace {
             const SDL_Scancode sc = event->key.keysym.scancode;
             if (open) {
                 take_key(sc);
-                if (recompinput::game_input_disabled()) {
+                if (ui_busy) {
                     close_chat(); // the menu (F1) opened over it: the menu has the keys
                     return 1;
                 }
@@ -273,10 +311,9 @@ namespace {
             }
             const bool enter = sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER;
             const bool here = allowed.load() == 2 || !enter; // Enter selects on the menu screens
-            if (here && event->key.repeat == 0 && !recompinput::game_input_disabled() && is_chat_input(InputField::keyboard(sc))) {
+            if (here && event->key.repeat == 0 && !ui_busy && is_chat_input(InputField::keyboard(sc))) {
                 take_key(sc);
-                const SDL_Keycode key = SDL_GetKeyFromScancode(sc);
-                open_chat(key >= 0x20 && key <= 0x7E, false);
+                open_chat(sc, false);
                 return 0;
             }
             return 1;
@@ -287,19 +324,19 @@ namespace {
             if (!open) {
                 return 1;
             }
-            // The letter of the key that opened it, on its way still.
-            if (swallow_open_text && draft.empty() && event->text.text[0] != '\0' && event->text.text[1] == '\0') {
-                swallow_open_text = false;
+            // The letter of the key that opened it, on its way still, and its
+            // repeats while it's held (its key up ends that).
+            if (opened_by != SDL_SCANCODE_UNKNOWN && draft.empty() && event->text.text[0] != '\0' && event->text.text[1] == '\0' &&
+                std::tolower((unsigned char)event->text.text[0]) == std::tolower((unsigned char)SDL_GetKeyFromScancode(opened_by))) {
                 return 0;
             }
-            swallow_open_text = false;
             type(event->text.text);
             return 0;
         case SDL_CONTROLLERBUTTONDOWN: {
             const InputField pressed = InputField::controller_digital((SDL_GameControllerButton)event->cbutton.button);
             if (open) {
                 take_button(event->cbutton.button);
-                if (recompinput::game_input_disabled()) {
+                if (ui_busy) {
                     close_chat();
                     return 1;
                 }
@@ -311,9 +348,9 @@ namespace {
                 }
                 return 0;
             }
-            if (!recompinput::game_input_disabled() && is_chat_input(pressed)) {
+            if (!ui_busy && is_chat_input(pressed)) {
                 take_button(event->cbutton.button);
-                open_chat(false, true);
+                open_chat(SDL_SCANCODE_UNKNOWN, true);
                 return 0;
             }
             return 1;
@@ -474,7 +511,7 @@ void btga::netplay::chat_update_profiles(const std::filesystem::path& config_dir
 // its UI thread).
 int btga::netplay::chat_button_state() {
     std::lock_guard lock{ chat_mutex };
-    if (!btga::netplay::active() || allowed.load() == 0 || recompinput::game_input_disabled()) {
+    if (!btga::netplay::active() || allowed.load() == 0 || ui_busy_seen.load()) {
         return 0;
     }
     return open ? 2 : 1;
@@ -482,14 +519,14 @@ int btga::netplay::chat_button_state() {
 
 void btga::netplay::chat_open_by_button() {
     std::lock_guard lock{ chat_mutex };
-    if (!btga::netplay::active() || allowed.load() == 0 || recompinput::game_input_disabled()) {
+    if (!btga::netplay::active() || allowed.load() == 0 || ui_busy_seen.load()) {
         return;
     }
     if (open) {
         SDL_StartTextInput(); // open already: the keyboard back, if it was put away
         return;
     }
-    open_chat(false, false);
+    open_chat(SDL_SCANCODE_UNKNOWN, false);
 }
 
 std::string btga::netplay::chat_sanitize(std::string_view text) {
@@ -516,18 +553,54 @@ void btga::netplay::chat_add_line(int port, std::string_view text) {
     add_line_locked(port, std::move(clean));
 }
 
+std::vector<std::string> btga::netplay::chat_history(uint64_t& version) {
+    std::lock_guard lock{ chat_mutex };
+    version = lines_version;
+    std::vector<std::string> out;
+    out.reserve(lines.size());
+    for (const Line& line : lines) {
+        out.push_back(line_text(line));
+    }
+    return out;
+}
+
+uint64_t btga::netplay::chat_history_version() {
+    std::lock_guard lock{ chat_mutex };
+    return lines_version;
+}
+
+bool btga::netplay::chat_send_message(std::string_view text) {
+    std::lock_guard lock{ chat_mutex };
+    return btga::netplay::active() && send_text_locked(text);
+}
+
+void btga::netplay::chat_set_panel_focused(bool focused) {
+    panel_focused.store(focused);
+    if (!focused) {
+        panel_send.store(false);
+    }
+}
+
+bool btga::netplay::chat_take_panel_send() {
+    return panel_send.exchange(false);
+}
+
 void btga::netplay::chat_tick() {
     std::vector<std::string> show;
     std::string input;
     bool typing_now;
     {
+        // The UI's lock before the chat's, never inside it (ui_busy_seen).
+        const bool menu_up = recompinput::game_input_disabled();
+        ui_busy_seen.store(menu_up);
         std::lock_guard lock{ chat_mutex };
-        if (open && (recompinput::game_input_disabled() || allowed.load() == 0)) {
+        if (open && (menu_up || allowed.load() == 0)) {
             close_chat(); // the menu (F1) opened over it
         }
         typing_now = open;
         const clock::time_point now = clock::now();
-        const size_t most = typing_now ? kTypingLines : kShownLines;
+        // With the menu up the chat is in its Netplay tab, all of it.
+        const size_t most = menu_up ? 0 : typing_now ? kTypingLines : kShownLines;
         for (auto it = lines.rbegin(); it != lines.rend() && show.size() < most; ++it) {
             if (!typing_now && now - it->when >= kLineTime) {
                 break;

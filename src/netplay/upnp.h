@@ -13,6 +13,9 @@ namespace btga::netplay::upnp {
     void open(uint16_t port, const std::string& local_ip);
     // Takes the mapping away again (if there is one), also off the UI's thread.
     void close();
+    // The same, waiting for the router: as the program ends (a mapping left
+    // there stops another PC or phone on the network hosting on that port).
+    void close_now();
     // How it went, for the host's screen: "" while asking or if not tried.
     std::string status();
 }

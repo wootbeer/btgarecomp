@@ -53,6 +53,9 @@ namespace {
     Label* update_label = nullptr; // a newer version is out (update_check.h)
     bool update_shown = false;
     Label* code_label = nullptr; // the host's join code, big
+    Label* listed_label = nullptr; // the host: whether the public list has the game
+    std::string shown_listed;
+    bool join_prompt = false; // the host's settings are up, to join or not
     Element* lobby_card = nullptr; // while hosting or joining: the code, the players, Start
     Label* players_label = nullptr;
     Label* details_label = nullptr; // the host: how players reach it, and the settings
@@ -198,6 +201,49 @@ namespace {
         });
     }
 
+    void set_listed(const std::string& text, theme::color color) {
+        if (listed_label == nullptr || text == shown_listed) {
+            return;
+        }
+        shown_listed = text;
+        in_menu_context([&] {
+            listed_label->set_text(text);
+            listed_label->set_color(color);
+            listed_label->set_display(text.empty() ? Display::None : Display::Block);
+        });
+    }
+
+    // The host: is the game in the public list, and if not, why.
+    void show_listed(size_t players) {
+        if (!public_choice) {
+            set_listed("Not in the public list: Public is off. Players need the code or your address.", theme::color::TextDim);
+            return;
+        }
+        if (btga::netplay::join_code().empty() && !btga::netplay::join_code_note().empty()) {
+            set_listed("", theme::color::TextDim); // still getting a code, or there's none: said in the details
+            return;
+        }
+        if (players >= 4) {
+            set_listed("Full, so it's not in the public list.", theme::color::TextDim);
+            return;
+        }
+        switch (btga::netplay::listed()) {
+        case btga::netplay::Listed::Yes:
+            set_listed("In the public list as \"" + clean_name(lobby_name_text) + "\".", theme::color::Primary);
+            break;
+        case btga::netplay::Listed::No:
+            set_listed("Not in the public list yet: it takes 3 new games from one network every 10 minutes. "
+                "Keep hosting and it's added when there's room. The code works meanwhile.", theme::color::Warning);
+            break;
+        case btga::netplay::Listed::Checking:
+            set_listed("Adding it to the public list...", theme::color::TextDim);
+            break;
+        case btga::netplay::Listed::Off:
+            set_listed("", theme::color::TextDim);
+            break;
+        }
+    }
+
     void set_players(const std::string& text) {
         if (players_label == nullptr || text == shown_players) {
             return;
@@ -226,6 +272,7 @@ namespace {
         in_menu_context([&] { lobby_card->set_display(shown ? Display::Flex : Display::None); });
         if (!shown) {
             set_code("");
+            set_listed("", theme::color::TextDim);
             set_players("");
             set_details("");
         }
@@ -308,6 +355,7 @@ namespace {
             return;
         }
         host_text = make_host_text();
+        set_status(""); // the last try's
         set_buttons_enabled(false);
         in_menu_context([] { start_button->set_display(Display::Flex); });
     }
@@ -329,6 +377,7 @@ namespace {
                 set_status(error);
                 return;
             }
+            set_status("");
             set_buttons_enabled(false);
             in_menu_context([] { start_button->set_display(Display::None); }); // the host's
             set_players("Looking up join code " + text + "...");
@@ -356,6 +405,7 @@ namespace {
             set_status(error);
             return;
         }
+        set_status("");
         set_buttons_enabled(false);
         in_menu_context([] { start_button->set_display(Display::None); }); // the host's
         set_players("Contacting " + address + " on port " + std::to_string(port) + "...");
@@ -558,6 +608,8 @@ namespace {
         lobby_right->set_flex(1.0f, 1.0f, 0.0f);
         code_label = context.create_element<Label>(lobby_left, "", theme::Typography::Header2);
         code_label->set_display(Display::None);
+        listed_label = text_label(context, lobby_left, "", kSmallSize);
+        listed_label->set_display(Display::None);
         players_label = text_label(context, lobby_left, "", kTextSize);
         Element* cancel_row = row(context, lobby_left);
         start_button = context.create_element<Button>(cancel_row, "Start", ButtonStyle::Success, ButtonSize::Large);
@@ -723,7 +775,7 @@ void btga::netplay::launcher_update(const std::u8string& id) {
             std::vector<btga::netplay::LobbyPlayer> joined = btga::netplay::lobby_players();
             for (size_t i = 0; i < joined.size(); i++) {
                 list += "\nPlayer " + std::to_string(i + 2) + ": " + (joined[i].name.empty() ? "" : joined[i].name + ", ") +
-                    (joined[i].ready ? "ready" : "getting ready...");
+                    (!joined[i].answering ? "not answering..." : joined[i].ready ? "ready" : "getting ready...");
                 ready += joined[i].ready ? 1 : 0;
             }
             if (joined.empty()) {
@@ -736,7 +788,9 @@ void btga::netplay::launcher_update(const std::u8string& id) {
             set_code(code.empty() ? "" : "Join code: " + code);
             std::string upnp = btga::netplay::upnp::status();
             set_details((code.empty() && !note.empty() ? note + "\n" : "") + (upnp.empty() ? "" : upnp + "\n") + host_text);
-            set_status(btga::netplay::version_note_text());
+            show_listed(joined.size() + 1);
+            std::string left = btga::netplay::lobby_note_text();
+            set_status(left.empty() ? btga::netplay::version_note_text() : left);
         }
         else if (join_accepted) {
             set_players("You're in. Waiting for the host to start...");
@@ -748,6 +802,7 @@ void btga::netplay::launcher_update(const std::u8string& id) {
     case btga::netplay::Lobby::Found:
         if (!recompui::is_prompt_open()) {
             set_players("The host answered.");
+            join_prompt = true;
             recompui::open_choice_prompt(
                 "Join Netplay Game",
                 "Input delay: " + (btga::netplay::host_delay_choice() == 0 ? std::string("Auto (set from the ping as you join)")
@@ -755,10 +810,12 @@ void btga::netplay::launcher_update(const std::u8string& id) {
                 "\n\nThe host's settings, used for every player:\n" + btga::netplay::host_settings_text(),
                 "Join", "Cancel",
                 [] {
+                    join_prompt = false;
                     btga::netplay::accept();
                     join_accepted = true;
                 },
                 [] {
+                    join_prompt = false;
                     btga::netplay::cancel();
                     set_buttons_enabled(true);
                     set_status("");
@@ -766,13 +823,19 @@ void btga::netplay::launcher_update(const std::u8string& id) {
                 recompui::ButtonStyle::Success, recompui::ButtonStyle::Tertiary, false);
         }
         break;
-    case btga::netplay::Lobby::Failed:
+    case btga::netplay::Lobby::Failed: {
         join_accepted = false;
-        set_status(btga::netplay::lobby_error_text());
+        const std::string error = btga::netplay::lobby_error_text(); // closing the prompt is its Cancel
+        // The host went while its settings were up: nothing to join now.
+        if (join_prompt) {
+            join_prompt = false;
+            recompui::close_prompt();
+        }
         btga::netplay::cancel();
         set_buttons_enabled(true);
-        shown_status.clear(); // keep the message, but let the next one show
+        set_status(error);
         break;
+    }
     }
 }
 
@@ -863,8 +926,133 @@ namespace {
     const std::string netplay_tab_id = "netplay";
     std::atomic<bool> leave_requested{ false }; // Leave Game: start again on the Netplay screen
 
+    // The menu's Netplay tab's Chat: every line of the session's chat (the
+    // box over the game hides while the menu is up), newest at the bottom,
+    // kept up to date while it's shown; and a line to send from (Enter or
+    // Send; on a phone the on-screen keyboard comes up for it).
+    class ChatPanel : public Container {
+        Element* list = nullptr;
+        TextInput* input = nullptr;
+        std::string typed;
+        uint64_t shown_version = UINT64_MAX;
+        Label* newest = nullptr;
+        int scroll_in = 0; // updates until the newest line is laid out and can be scrolled to
+#if defined(__ANDROID__)
+        // While typing on a phone the on-screen keyboard covers the lower
+        // half of the screen: the cards above the chat step aside and the
+        // list is shorter, so the line typed into stays above it.
+        Element* above = nullptr;
+        bool typing = false;
+        bool typing_shown = false;
+#endif
+
+        void make_list(ContextId context) {
+            list = context.create_element<Container>(this, FlexDirection::Column, JustifyContent::FlexStart);
+            list->set_gap(4.0f);
+            list->set_width(100.0f, Unit::Percent);
+            list->set_height(220.0f);
+            list->set_flex_shrink(1.0f); // what gives way when the tab is full
+            list->set_min_height(72.0f);
+            list->set_overflow_y(Overflow::Auto);
+        }
+
+        void send() {
+            if (typed.empty()) {
+                return;
+            }
+            if (btga::netplay::chat_send_message(typed)) {
+                typed.clear();
+                input->set_text("");
+            }
+        }
+
+    protected:
+        std::string_view get_type_name() override { return "ChatPanel"; }
+
+        void process_event(const Event& e) override {
+            if (e.type != EventType::Update) {
+                return;
+            }
+#if defined(__ANDROID__)
+            if (typing != typing_shown) {
+                typing_shown = typing;
+                if (above != nullptr) {
+                    above->set_display(typing ? Display::None : Display::Flex);
+                }
+                list->set_height(typing ? 96.0f : 220.0f);
+                shown_version = UINT64_MAX; // to the newest again
+            }
+#endif
+            if (btga::netplay::chat_take_panel_send()) {
+                send();
+            }
+            if (btga::netplay::chat_history_version() != shown_version) {
+                uint64_t version = 0;
+                std::vector<std::string> lines = btga::netplay::chat_history(version);
+                shown_version = version;
+                ContextId context = get_current_context();
+                newest = nullptr;
+                list->clear_children();
+                if (lines.empty()) {
+                    text_label(context, list, "No chat yet.", kSmallSize, theme::color::TextDim);
+                }
+                for (const std::string& line : lines) {
+                    newest = text_label(context, list, line, kSmallSize);
+                    newest->set_flex_shrink(0.0f); // past the list's height it scrolls, not squeezes them together
+                }
+                scroll_in = 3;
+            }
+            else if (scroll_in > 0 && --scroll_in == 0 && newest != nullptr) {
+                newest->scroll_into_view(false);
+            }
+            queue_update();
+        }
+
+    public:
+        // above: what steps aside while typing on a phone.
+        ChatPanel(ResourceId rid, Element* parent, Element* above_chat)
+            : Container(rid, parent, FlexDirection::Column, JustifyContent::FlexStart, Events(EventType::Update)) {
+            ContextId context = get_current_context();
+            set_gap(10.0f);
+            set_width(100.0f, Unit::Percent);
+            set_flex_shrink(1.0f);
+#if defined(__ANDROID__)
+            above = above_chat;
+#else
+            (void)above_chat;
+#endif
+            make_list(context);
+            Element* send_row = context.create_element<Container>(this, FlexDirection::Row, JustifyContent::FlexStart);
+            send_row->set_gap(16.0f);
+            send_row->set_flex_shrink(0.0f);
+            send_row->set_align_items(AlignItems::Center);
+            send_row->set_width(100.0f, Unit::Percent);
+            send_row->set_as_navigation_container(NavigationType::Horizontal);
+            input = context.create_element<TextInput>(send_row);
+            input->set_flex(1.0f, 1.0f, 0.0f);
+            input->set_font_size(kTextSize);
+            input->add_text_changed_callback([this](const std::string& text) {
+                typed = text.size() > btga::netplay::kChatMaxLength ? text.substr(0, btga::netplay::kChatMaxLength) : text;
+            });
+            input->set_focus_callback([this](bool focused) {
+                btga::netplay::chat_set_panel_focused(focused);
+#if defined(__ANDROID__)
+                typing = focused;
+#endif
+            });
+            Button* send_button = context.create_element<Button>(send_row, "Send", ButtonStyle::Primary);
+            send_button->add_pressed_callback([this] { send(); });
+            queue_update();
+        }
+
+        ~ChatPanel() override {
+            btga::netplay::chat_set_panel_focused(false);
+        }
+    };
+
     // The menu's Netplay tab (F2) in a session, laid out as the launcher's
-    // screen: the players' panel, and the session's beside it.
+    // screen: the players' panel, and the session's beside it; the chat
+    // below.
     void create_netplay_tab_contents(ContextId context, Element* parent) {
         Element* column = context.create_element<Container>(parent, FlexDirection::Column, JustifyContent::FlexStart);
         column->set_padding(24.0f);
@@ -876,6 +1064,7 @@ namespace {
         cards->set_width(100.0f, Unit::Percent);
         cards->set_flex_wrap(FlexWrap::Wrap);
         cards->set_align_items(AlignItems::FlexStart);
+        cards->set_flex_shrink(0.0f);
 
         Element* players_card = card(context, cards, "Players");
         players_card->set_flex(2.0f, 1.0f, 0.0f);
@@ -910,9 +1099,9 @@ namespace {
                 kSmallSize, theme::color::TextDim);
         }
 #if defined(__ANDROID__)
-        text_label(context, session_card, "Chat: CHAT on the screen, or the Chat button (Controls tab).", kSmallSize, theme::color::TextDim);
+        text_label(context, session_card, "Chat: below, CHAT on the screen, or the Chat button (Controls tab).", kSmallSize, theme::color::TextDim);
 #else
-        text_label(context, session_card, "Chat: T (Controls tab: Chat). Enter sends, Escape closes.", kSmallSize, theme::color::TextDim);
+        text_label(context, session_card, "Chat: below, or T while playing (Controls tab: Chat).", kSmallSize, theme::color::TextDim);
 #endif
         // Out of the session, back to the Netplay screen: the game can't
         // leave a session as it runs, so it starts again.
@@ -938,6 +1127,11 @@ namespace {
         });
         text_label(context, session_card, "Cheats, Hacks and Mods come back after the session.",
             kSmallSize, theme::color::TextDim);
+
+        Element* chat_card = card(context, column, "Chat");
+        chat_card->set_width(100.0f, Unit::Percent);
+        chat_card->set_flex_shrink(1.0f);
+        context.create_element<ChatPanel>(chat_card, cards);
     }
 }
 

@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 242)
+## Overview (as of round 243)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,33 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-24, round 243: chat in the menu, players who leave the lobby
+
+**Owner:** no chat screen in the netplay menu like paxdino's; and a player who
+closes their game before the start leaves the host waiting.
+
+- **Chat panel** in the in-game menu's Netplay tab (F2), from paxdino's: the
+  session's chat (200 lines), a line to type in, Enter or Send. Two changes
+  from theirs: the lines don't shrink (past the list's height they were drawn
+  over each other), and the scroll to the newest waits until it's laid out.
+  Holding T no longer types its repeats.
+- **Leaving the lobby:** closing the game tells the others, closes the join
+  code and takes the port forward off the router (before, it stayed for hours
+  and could stop another device on the network hosting). The host sees "NAME
+  left."; a silent player shows "not answering..." after 3 s and can't be
+  started with, and is taken off after 10 s. A joiner reading the settings is
+  told if the host goes. In a started game the host sees how long until it
+  goes on without a missing player (still 20 s, 60 s at the start).
+- **Android:** a joiner whose app isn't in front stops answering the lobby.
+- **Host screen** says if the game is in the public list, and if not, why
+  (Public off, full, or the server's 3 new games per network per 10 minutes).
+
+Tested on Linux with two copies, the Worker run locally and a pretend router:
+quit at the settings prompt, frozen after accepting, host quitting, the list
+limit, chat both ways, and a player killed mid-game. No desync. **Not tested:**
+the Android part, more than two players, Windows. The netplay build ID
+changes: everyone needs the new build to play together.
 
 ## 2026-12-23, round 242: the join code server and IPv6 players
 
