@@ -113,7 +113,7 @@ cmake --build build --target BattleTanxGARecompiled
 **Linux:**
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build --target BattleTanxGARecompiled -j$(nproc)
 ./build/BattleTanxGARecompiled
 ```

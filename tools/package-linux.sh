@@ -25,7 +25,10 @@ if [ ! -d RecompiledFuncs ]; then
     exit 1
 fi
 
-cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release
+# Clang, not the system's default: the game functions that patches/ replaces are
+# only weak symbols with it, so GCC stops at the link (multiple definitions).
+cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}"
 cmake --build "$build_dir" --target BattleTanxGARecompiled
 
 name="BattleTanxGARecompiled-$version-linux-x86_64"
