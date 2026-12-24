@@ -114,6 +114,6 @@ std::string btga::netplay::describe_settings(const SharedSettings& in) {
         }
     }
     text += "Cheats: " + (on.empty() ? std::string("none") : on) + "\n";
-    text += "Sound packs, BattleTanx 1 sounds, reverb and extra sound channels are off online.";
+    text += "Sound and texture packs, BattleTanx 1 sounds, reverb and extra sound channels are off online.";
     return text;
 }

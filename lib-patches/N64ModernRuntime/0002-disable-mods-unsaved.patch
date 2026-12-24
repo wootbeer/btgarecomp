@@ -1,7 +1,7 @@
 diff --git a/librecomp/include/librecomp/mods.hpp b/librecomp/include/librecomp/mods.hpp
 --- a/librecomp/include/librecomp/mods.hpp
 +++ b/librecomp/include/librecomp/mods.hpp
-@@ -345,6 +345,7 @@
+@@ -345,6 +345,7 @@ namespace recomp {
              void close_mods();
              void load_mods_config();
              void enable_mod(const std::string& mod_id, bool enabled, bool trigger_save);
@@ -9,7 +9,16 @@ diff --git a/librecomp/include/librecomp/mods.hpp b/librecomp/include/librecomp/
              bool is_mod_enabled(const std::string& mod_id) const;
              bool is_mod_auto_enabled(const std::string& mod_id) const;
              bool is_mod_deprecated(const std::string& mod_id, const Version& mod_version) const;
-@@ -632,6 +633,9 @@
+@@ -415,6 +416,8 @@ namespace recomp {
+             std::mutex opened_mods_mutex;
+             std::unordered_set<std::string> mod_ids;
+             std::unordered_set<std::string> enabled_mods;
++            // What to save as enabled_mods after disable_all_mods_unsaved.
++            std::optional<std::unordered_set<std::string>> enabled_mods_to_save;
+             std::unordered_set<std::string> auto_enabled_mods;
+             std::unordered_map<std::string, DeprecatedMod> deprecated_mods;
+             std::unordered_map<recomp_func_t*, PatchData> patched_funcs;
+@@ -632,6 +635,9 @@ namespace recomp {
          recomp::Version get_mod_version(size_t mod_index);
          std::string get_mod_id(size_t mod_index);
          void enable_mod(const std::string& mod_id, bool enabled);
@@ -22,11 +31,39 @@ diff --git a/librecomp/include/librecomp/mods.hpp b/librecomp/include/librecomp/
 diff --git a/librecomp/src/mods.cpp b/librecomp/src/mods.cpp
 --- a/librecomp/src/mods.cpp
 +++ b/librecomp/src/mods.cpp
-@@ -1152,6 +1152,14 @@
+@@ -781,7 +781,7 @@ void recomp::mods::ModContext::dirty_mod_configuration_thread_process() {
+             {
+                 // Store the enabled mods and the order.
+                 std::unique_lock lock(opened_mods_mutex);
+-                config_enabled_mods = enabled_mods;
++                config_enabled_mods = enabled_mods_to_save.value_or(enabled_mods);
+                 config_mod_order.clear();
+                 for (size_t mod_index : opened_mods_order) {
+                     config_mod_order.emplace_back(opened_mods[mod_index].manifest.mod_id);
+@@ -1148,10 +1148,33 @@ void recomp::mods::ModContext::enable_mod(const std::string& mod_id, bool enable
+     }
+ 
+     if (trigger_save) {
++        if (enabled_mods_to_save.has_value()) {
++            if (enabled) {
++                enabled_mods_to_save->emplace(mod_id);
++            }
++            else {
++                enabled_mods_to_save->erase(mod_id);
++            }
++        }
+         mod_configuration_thread_queue.enqueue(ModConfigQueueSave());
      }
  }
  
 +void recomp::mods::ModContext::disable_all_mods_unsaved() {
++    {
++        // The configuration is still saved after this (starting the game does).
++        std::unique_lock lock(opened_mods_mutex);
++        if (!enabled_mods_to_save.has_value()) {
++            enabled_mods_to_save = enabled_mods;
++        }
++    }
 +    std::vector<std::string> enabled(enabled_mods.begin(), enabled_mods.end());
 +    for (const std::string& mod_id : enabled) {
 +        enable_mod(mod_id, false, false);
@@ -40,7 +77,7 @@ diff --git a/librecomp/src/mods.cpp b/librecomp/src/mods.cpp
 diff --git a/librecomp/src/recomp.cpp b/librecomp/src/recomp.cpp
 --- a/librecomp/src/recomp.cpp
 +++ b/librecomp/src/recomp.cpp
-@@ -565,6 +565,11 @@
+@@ -565,6 +565,11 @@ void recomp::mods::enable_mod(const std::string& mod_id, bool enabled) {
      return mod_context->enable_mod(mod_id, enabled, true);
  }
  
