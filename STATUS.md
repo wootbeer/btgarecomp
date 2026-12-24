@@ -4,7 +4,7 @@ The project's working log: every investigation and fix, newest first, as
 "rounds". PROGRESS.md has the short version of where things stand; this file
 is for finding out why something is the way it is.
 
-## Overview (as of round 243)
+## Overview (as of round 244)
 
 **Where it stands.** The game runs from boot through the campaign
 (played through mission 13 so far) and credits on Windows, with audio, saves, rumble, local multiplayer, widescreen
@@ -69,6 +69,32 @@ The sections at the very end ("Done", "Blocked", "Next steps") are the
 original 2026-09-18 plan and are long out of date.
 
 # Log
+
+## 2026-12-24, round 244: texture packs load; netplay keeps the mods turned on
+
+**Owner:** check whether RT64 texture packs (.rtz) load here; snprecomp's
+didn't (its commit 086ed83).
+
+- **They didn't.** The Mods tab's installer takes .rtz, but the format was
+  never registered with the mod loader ("Skipping non-mod red.rtz").
+  `register_texture_packs` (main.cpp) registers it; no mod.json needed.
+- **File names:** a pack without a mod.json is named after its file, now in
+  UTF-8 (`lib-patches/N64ModernRuntime/0006`, snprecomp's 0003). On Windows
+  the old way throws for characters outside the system's code page.
+- **Netplay lost the player's mods:** a session turns every mod off without
+  saving, but starting the game saves mods.json, and wrote the empty list. So
+  after one online game every sound pack and mod stayed off.
+  `lib-patches/N64ModernRuntime/0002` now keeps what to save. Paxdino's 0005 is
+  the same patch as ours was; not checked there.
+- Netplay's list of settings says texture packs are off online.
+
+Tested on Linux with made-up packs (flat colours on the title and Game Setup
+textures): listed in the Mods tab, turned off and on while running, the higher
+of two wins, also after dragging either way, a Japanese file name, a code mod
+(.nrm) with a hook still runs, a pack and a custom sky together. Online: packs
+off, mods.json kept, back on offline. **Not tested:** Windows (the file name
+crash is from reading the code), Android, the Install Mods button, a real pack
+with DDS textures. The netplay build ID changes.
 
 ## 2026-12-24, round 243: chat in the menu, players who leave the lobby
 

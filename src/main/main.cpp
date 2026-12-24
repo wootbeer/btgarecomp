@@ -56,6 +56,7 @@
 #include "recompinput/players.h"
 
 #include "librecomp/game.hpp"
+#include "librecomp/mods.hpp"
 #include "librecomp/helpers.hpp"
 
 #include "btga_config.h"
@@ -502,6 +503,29 @@ std::vector<recomp::GameEntry> supported_games = {
     },
 };
 
+// RT64 texture packs: a .rtz (a zip) with an rt64.json, installed and
+// switched like mods. recompui loads them, but the mod loader skips the
+// files unless the format is registered. No mod.json needed: without one a
+// pack is named after its file.
+static void register_texture_packs() {
+    const recomp::mods::ModContentTypeId type = recomp::mods::register_mod_content_type({
+        .content_filename = "rt64.json",
+        .allow_runtime_toggle = true,
+        .on_enabled = [](recomp::mods::ModContext& context, const recomp::mods::ModHandle& mod) {
+            recompui::renderer::enable_texture_pack(context, mod);
+        },
+        .on_disabled = [](recomp::mods::ModContext&, const recomp::mods::ModHandle& mod) {
+            recompui::renderer::disable_texture_pack(mod);
+        },
+        .on_reordered = [](recomp::mods::ModContext&) {
+            recompui::renderer::trigger_texture_pack_update();
+        },
+    });
+    if (!recomp::mods::register_mod_container_type("rtz", { type }, false)) {
+        fprintf(stderr, "Couldn't register the .rtz texture pack format.\n");
+    }
+}
+
 // std::terminate (any uncaught C++ exception, on any thread -- recomp::start
 // spawns several) leads straight into ucrtbase's fail-fast abort path, which
 // tears the process down without running atexit handlers or flushing stdio
@@ -747,6 +771,7 @@ int main(int argc, char** argv) {
         recomp::register_game(game);
     }
     btga::register_sound_packs();
+    register_texture_packs();
 
 #if defined(__ANDROID__)
     btga::android::import_picked_rom(supported_games[0].game_id);
