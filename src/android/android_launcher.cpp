@@ -65,6 +65,10 @@ void btga::android::register_launcher() {
         recompui::GameOptionsMenu* options = menu->init_game_options_menu(game.game_id, game.mod_game_id,
             game.display_name, game.thumbnail_bytes, recompui::GameOptionsMenuLayout::Center);
         recompui::update_game_mod_id(game.mod_game_id);
+        // Seven entries here: from the frontend's place, a quarter of the way
+        // up, they'd reach into the title. Lower, and a little further apart (a finger each).
+        options->set_bottom(5.0f, recompui::Unit::Percent);
+        options->set_gap(16.0f);
 
         options->add_start_game_or_load_rom_option();
         if (btga::netplay::kLauncherEntry) {
